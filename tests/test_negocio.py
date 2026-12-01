@@ -36,6 +36,83 @@ def seccion(titulo: str) -> None:
     print(f"\n{titulo}")
 
 
+def _probar_plantilla() -> None:
+    """La plantilla que se descarga tiene que entrar tal cual al importador,
+    con las columnas y hojas nuevas (CUIT, contactos, contador, voucher,
+    facturas). Se importa sobre una base limpia, dos veces: la segunda no
+    tiene que duplicar nada."""
+    import openpyxl
+    from spamed.core import importador, plantilla
+    base = TMP / "base_plantilla"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    db.cerrar()
+    os.environ["SPAMED_DATA_DIR"] = str(base)
+    try:
+        db.conectar()
+        ruta = plantilla.generar(base / "Plantilla.xlsx")
+        wb = openpyxl.load_workbook(ruta)
+        check({"Contactos", "Facturas"} <= set(wb.sheetnames),
+              "la plantilla trae las hojas Contactos y Facturas")
+        enc_res = [c.value for c in wb["Reservas"][1]]
+        enc_prov = [c.value for c in wb["Proveedores"][1]]
+        check({"voucher_operador", "archivo_voucher", "enviado_contador"}
+              <= set(enc_res) and {"razon_social", "cuit"} <= set(enc_prov),
+              "Reservas y Proveedores traen las columnas nuevas")
+        # El voucher de ejemplo apunta a un archivo real para probar el
+        # adjunto; y se agrega un operador con un CUIT invalido.
+        voucher = base / "voucher.pdf"
+        voucher.write_bytes(b"%PDF-1.4")
+        ws = wb["Reservas"]
+        ws.cell(2, enc_res.index("archivo_voucher") + 1, str(voucher))
+        ws.cell(2, enc_res.index("enviado_contador") + 1, "15/11/2026")
+        wp = wb["Proveedores"]
+        wp.cell(3, 1, "Malo SRL")
+        wp.cell(3, enc_prov.index("cuit") + 1, "20-11111111-1")
+        wb.save(ruta)
+
+        res = importador.importar(ruta)
+        prov = [p for p in repo.Proveedores.listar() if p["nombre"] == "Amichi"][0]
+        check(prov["cuit"] == "30-71234567-1"
+              and prov["razon_social"] == "Amichi Viajes SA",
+              "importa CUIT y razón social del operador")
+        malo = [p for p in repo.Proveedores.listar() if p["nombre"] == "Malo SRL"][0]
+        check(malo["cuit"] is None and any("Malo SRL" in a for a in res.avisos),
+              "un CUIT inválido no frena la importación: queda vacío y avisa")
+        cs = repo.ProveedorContactos.listar(prov["id"])
+        pred = [c for c in cs if c["predeterminado"]]
+        check(len(cs) == 2 and len(pred) == 1 and pred[0]["nombre"] == "Juan Perez"
+              and prov["contacto"] == "Juan Perez",
+              "importa los contactos con su predeterminado")
+        r = repo.Reservas.por_file("R2601")
+        check(r["voucher_recibido"] and r["enviado_contador"] == "2026-11-15",
+              "importa la fecha del voucher del operador y del envío al contador")
+        check(len(repo.Reservas.vouchers_operador(r["id"])) == 1,
+              "el archivo del voucher queda adjuntado al file")
+        facts = repo.Facturas.listar(reserva_id=r["id"])
+        check(len(facts) == 2 and {f["sentido"] for f in facts}
+              == {"Emitida", "Recibida"}
+              and any(f["cae"] == "75123456789012" for f in facts),
+              "importa las facturas emitidas y recibidas del file")
+        check(res.contactos == 2 and res.facturas == 2
+              and "Facturas: 2" in res.resumen(),
+              "el resumen de la importación cuenta contactos y facturas")
+
+        importador.importar(ruta)
+        check(len(repo.ProveedorContactos.listar(prov["id"])) == 2
+              and len(repo.Facturas.listar(reserva_id=r["id"])) == 2
+              and len(repo.Reservas.vouchers_operador(r["id"])) == 1,
+              "reimportar la misma planilla no duplica contactos, facturas ni vouchers")
+
+        importador.importar(ruta, limpiar=True)
+        check(len(repo.Facturas.listar()) == 2,
+              "importar limpiando deja solo lo de la planilla")
+    finally:
+        db.cerrar()
+        os.environ["SPAMED_DATA_DIR"] = str(TMP)
+        db.conectar()
+
+
 def _probar_migracion_120() -> None:
     """Las pruebas crean la base de cero y no ven errores de migracion (ver
     CLAUDE.md). Aca se arma una base con el esquema actual, se la "baja" a
@@ -634,6 +711,9 @@ def main() -> int:
     seccion("Backup")
     ruta = db.backup()
     check(ruta.exists() and ruta.stat().st_size > 0, "genera archivo de backup")
+
+    seccion("Plantilla de carga inicial: generar e importar (1.2.0)")
+    _probar_plantilla()
 
     seccion("Migración 1.2.0 sobre una base vieja (1.1.1)")
     _probar_migracion_120()

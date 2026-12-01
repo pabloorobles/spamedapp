@@ -1,7 +1,8 @@
 """Importa la base historica desde el Excel BaseDatosSpamed (.xlsm/.xlsx).
 
 Mapea las tablas Clientes, Vendedores, Proveedores, Reservas y Caja del libro
-original al modelo relacional. Corrige de paso los problemas conocidos del
+original al modelo relacional, y las hojas opcionales de la plantilla
+(Servicios, Pasajeros, Cuotas, Contactos, Facturas). Corrige de paso los problemas conocidos del
 Excel: montos de caja con signo mezclado y saldos de proveedor invertidos.
 """
 from __future__ import annotations
@@ -26,6 +27,8 @@ class Resultado:
     servicios: int = 0
     pasajeros: int = 0
     cuotas: int = 0
+    contactos: int = 0
+    facturas: int = 0
     avisos: list[str] = field(default_factory=list)
 
     def resumen(self) -> str:
@@ -40,7 +43,9 @@ class Resultado:
         # nombran para no dar a entender que falto cargar algo.
         for etiqueta, valor in (("Servicios", self.servicios),
                                 ("Pasajeros", self.pasajeros),
-                                ("Cuotas", self.cuotas)):
+                                ("Cuotas", self.cuotas),
+                                ("Contactos de operadores", self.contactos),
+                                ("Facturas", self.facturas)):
             if valor:
                 lineas.append(f"{etiqueta}: {valor}")
         return "\n".join(lineas)
@@ -128,7 +133,9 @@ def importar(ruta: str | Path, limpiar: bool = False) -> Resultado:
     con = db.conectar()
 
     if limpiar:
-        for tabla in ("movimientos", "reservas", "clientes",
+        # facturas primero: las colgadas solo de un movimiento quedarian
+        # huerfanas (movimiento_id es SET NULL, no CASCADE).
+        for tabla in ("facturas", "movimientos", "reservas", "clientes",
                       "vendedores", "proveedores"):
             con.execute(f"DELETE FROM {tabla}")
         con.commit()
@@ -218,17 +225,37 @@ def importar(ruta: str | Path, limpiar: bool = False) -> Resultado:
             # lo mas comun (se le gira la venta menos la comision).
             neto_txt = _norm(f.get("transfiere_neto")).upper()
             neto = 0 if neto_txt.startswith(("N", "0", "F")) else 1
+            # CUIT (1.2.0): un CUIT invalido no frena la importacion, se
+            # deja vacio y se avisa.
+            try:
+                cuit = calculos.normalizar_cuit(_norm(f.get("cuit")))
+            except ValueError:
+                cuit = None
+                res.avisos.append(
+                    f"Proveedor '{nombre}': el CUIT '{_norm(f.get('cuit'))}' "
+                    "no es válido, se deja vacío")
+            # Las columnas nuevas solo pisan lo cargado si traen algo: un
+            # libro viejo (sin esas columnas) no borra lo que ya habia.
             con.execute(
                 """INSERT INTO proveedores
-                       (nombre,tipo,moneda,contacto,comision_pct,transfiere_neto)
-                   VALUES (?,?,?,?,?,?)
+                       (nombre,tipo,moneda,contacto,telefono,email,
+                        comision_pct,transfiere_neto,razon_social,cuit)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(nombre) DO UPDATE SET
                         tipo=excluded.tipo, moneda=excluded.moneda,
                         comision_pct=excluded.comision_pct,
-                        transfiere_neto=excluded.transfiere_neto""",
+                        transfiere_neto=excluded.transfiere_neto,
+                        email=COALESCE(excluded.email, proveedores.email),
+                        razon_social=COALESCE(excluded.razon_social,
+                                              proveedores.razon_social),
+                        cuit=COALESCE(excluded.cuit, proveedores.cuit)""",
                 (nombre, _norm(f.get("tipo")),
                  _norm(f.get("moneda")) or "PESOS", _norm(f.get("contacto")),
-                 _num(f.get("comision%") or f.get("comision")), neto),
+                 _norm(f.get("teléfono") or f.get("telefono")) or None,
+                 _norm(f.get("email")) or None,
+                 _num(f.get("comision%") or f.get("comision")), neto,
+                 _norm(f.get("razon_social") or f.get("razón social")) or None,
+                 cuit),
             )
             map_prov[nombre.lower()] = con.execute(
                 "SELECT id FROM proveedores WHERE nombre = ?", (nombre,)
@@ -315,20 +342,54 @@ def importar(ruta: str | Path, limpiar: bool = False) -> Resultado:
                 "regimen": _norm(f.get("regimen")),
                 "excursiones": _norm(f.get("excursiones")),
                 "cancelada": 1 if f.get("Cancelada") is True else 0,
+                # 1.2.0
+                "voucher_recibido": calculos.iso(f.get("voucher_operador")),
+                "enviado_contador": calculos.iso(f.get("enviado_contador")),
             }
             cols = ",".join(datos)
             marks = ",".join(f":{k}" for k in datos)
+            # Las marcas nuevas solo se pisan si la planilla trae una fecha:
+            # reimportar un libro sin esas columnas no borra lo marcado en
+            # la aplicacion.
             con.execute(
                 f"INSERT INTO reservas ({cols}) VALUES ({marks}) "
                 f"ON CONFLICT(file) DO UPDATE SET "
                 f"destino=excluded.destino, importe_cliente=excluded.importe_cliente, "
-                f"costo_proveedor=excluded.costo_proveedor",
+                f"costo_proveedor=excluded.costo_proveedor, "
+                f"voucher_recibido=COALESCE(excluded.voucher_recibido, "
+                f"reservas.voucher_recibido), "
+                f"enviado_contador=COALESCE(excluded.enviado_contador, "
+                f"reservas.enviado_contador)",
                 datos,
             )
-            map_file[file_] = con.execute(
+            rid = con.execute(
                 "SELECT id FROM reservas WHERE file = ?", (file_,)
             ).fetchone()["id"]
+            map_file[file_] = rid
             res.reservas += 1
+
+            # Archivo del voucher del operador: queda como adjunto del file
+            # (sin duplicarlo si se reimporta la misma ruta).
+            ruta_v = _norm(f.get("archivo_voucher"))
+            if ruta_v:
+                ya = con.execute(
+                    "SELECT 1 FROM adjuntos WHERE reserva_id = ? AND ruta = ? "
+                    "AND categoria = 'voucher_operador'", (rid, ruta_v)
+                ).fetchone()
+                if not ya:
+                    con.execute(
+                        "INSERT INTO adjuntos (reserva_id, categoria, titulo, ruta)"
+                        " VALUES (?, 'voucher_operador', ?, ?)",
+                        (rid, f"Voucher del operador - {Path(ruta_v).name}",
+                         ruta_v))
+                    con.execute(
+                        "UPDATE reservas SET voucher_recibido ="
+                        " COALESCE(voucher_recibido, date('now','localtime'))"
+                        " WHERE id = ?", (rid,))
+                if not Path(ruta_v).exists():
+                    res.avisos.append(
+                        f"{file_}: el voucher '{ruta_v}' no se encontró en "
+                        "esta PC (el enlace queda cargado igual)")
         con.commit()
 
     # -------------------------------------------------------------- CAJA
@@ -477,6 +538,90 @@ def importar(ruta: str | Path, limpiar: bool = False) -> Resultado:
                 (reserva_id, numero, vencimiento, importe, _norm(f.get("nota"))),
             )
             res.cuotas += 1
+        con.commit()
+
+    # -------------------------------------------------------- CONTACTOS
+    # Se cargan con repo.ProveedorContactos para que valga la misma regla
+    # que en la pantalla: uno solo predeterminado, copiado a la ficha.
+    from . import repo
+    if "Contactos" in wb.sheetnames:
+        vistos = set()
+        for f in _leer_tabla(wb["Contactos"], "Contactos"):
+            nom_prov = _norm(f.get("operador") or f.get("proveedor"))
+            nombre = _norm(f.get("nombre"))
+            if not (nom_prov and nombre):
+                continue
+            proveedor_id = map_prov.get(nom_prov.lower())
+            if proveedor_id is None:
+                existente = con.execute(
+                    "SELECT id FROM proveedores WHERE nombre = ? COLLATE NOCASE",
+                    (nom_prov,)).fetchone()
+                if existente is None:
+                    res.avisos.append(
+                        f"Contactos: el operador '{nom_prov}' no existe, se "
+                        "omite la fila")
+                    continue
+                proveedor_id = existente["id"]
+                map_prov[nom_prov.lower()] = proveedor_id
+            # Reimportar no duplica: la primera vez que aparece el operador
+            # en esta corrida se reemplazan sus contactos.
+            if proveedor_id not in vistos:
+                con.execute("DELETE FROM proveedor_contactos "
+                            "WHERE proveedor_id = ?", (proveedor_id,))
+                con.commit()
+                vistos.add(proveedor_id)
+            pred = _norm(f.get("predeterminado")).upper().startswith(("S", "1", "V"))
+            try:
+                repo.ProveedorContactos.guardar({
+                    "proveedor_id": proveedor_id, "nombre": nombre,
+                    "rol": _norm(f.get("rol")) or None,
+                    "telefono": _norm(f.get("teléfono") or f.get("telefono")) or None,
+                    "email": _norm(f.get("email")) or None,
+                    "predeterminado": 1 if pred else 0,
+                })
+                res.contactos += 1
+            except repo.ErrorNegocio as e:
+                res.avisos.append(f"Contactos ({nom_prov} / {nombre}): {e}")
+        con.commit()
+
+    # --------------------------------------------------------- FACTURAS
+    if "Facturas" in wb.sheetnames:
+        vistos = set()
+        for f in _leer_tabla(wb["Facturas"], "Facturas"):
+            reserva_id = _reserva_de(f, "Facturas")
+            if reserva_id is None:
+                continue
+            # Reimportar no duplica: se reemplazan las facturas del file que
+            # vinieron de una planilla (las cargadas desde Caja, colgadas de
+            # un movimiento, no se tocan).
+            if reserva_id not in vistos:
+                con.execute("DELETE FROM facturas WHERE reserva_id = ? "
+                            "AND movimiento_id IS NULL", (reserva_id,))
+                con.commit()
+                vistos.add(reserva_id)
+            sentido = _norm(f.get("emitida_recibida") or f.get("sentido")).capitalize()
+            sentido = {"E": "Emitida", "R": "Recibida"}.get(sentido[:1], sentido)
+            ruta = _norm(f.get("archivo")) or None
+            file_ = _norm(f.get("file")).upper()
+            try:
+                repo.Facturas.guardar({
+                    "reserva_id": reserva_id, "sentido": sentido,
+                    "tipo": _norm(f.get("tipo")),
+                    "numero": _norm(f.get("numero")) or None,
+                    "fecha": calculos.iso(f.get("fecha")),
+                    "monto": _num(f.get("monto")),
+                    "cae": _norm(f.get("cae")) or None,
+                    "cae_vto": calculos.iso(f.get("vto_cae")),
+                    "contraparte": _norm(f.get("cliente_operador")) or None,
+                    "ruta": ruta, "nota": _norm(f.get("nota")) or None,
+                })
+                res.facturas += 1
+                if ruta and not Path(ruta).exists():
+                    res.avisos.append(
+                        f"Facturas ({file_}): el archivo '{ruta}' no se "
+                        "encontró en esta PC (el enlace queda cargado igual)")
+            except repo.ErrorNegocio as e:
+                res.avisos.append(f"Facturas ({file_}): {e} — se omite la fila")
         con.commit()
 
     wb.close()

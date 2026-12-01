@@ -203,7 +203,7 @@ Dos suites, las dos standalone (no requieren pytest), cada una contra su
 propia base temporal. Correr las dos después de cualquier cambio en `core/`;
 la de interfaz además después de tocar `ui/`.
 
-`tests/test_negocio.py` — **122 verificaciones**. Base en `%TEMP%\spamed_pruebas`.
+`tests/test_negocio.py` — **133 verificaciones**. Base en `%TEMP%\spamed_pruebas`.
 Verifica: cadena de comisiones, transiciones de estado, servicios
 multi-proveedor, cuotas, duplicar reserva, cancelación con devolución, cierre
 contable, liquidaciones, gastos fijos, arqueo, validaciones de negocio.
@@ -263,6 +263,13 @@ Mientras la app esté en demo, no se tocan.
   `preferencias` se registra en todo `VistaWeb`). En Qt,
   `Tabla.configurable(clave)` + `Tabla.boton_columnas()`. Se guarda en
   `parametros` (`columnas.<clave>` / `columnas.qt.<clave>`).
+- **Plantilla e importador**: todo lo anterior se carga también desde la
+  plantilla (`plantilla.py` → `importador.py`). Columnas nuevas al final de
+  Proveedores y Reservas (no tocar el orden de las viejas: el libro
+  BaseDatosSpamed tiene que seguir entrando) y hojas nuevas Contactos y
+  Facturas. Reimportar no duplica, y una columna vacía no borra lo marcado
+  en la app. `test_negocio.py::_probar_plantilla` genera la plantilla y la
+  importa de punta a punta: si se agrega un campo, sumarlo ahí.
 
 ## Decisión de diseño: los servicios no mandan sobre el importe
 

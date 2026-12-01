@@ -2,8 +2,9 @@
 
 Es el formato que espera 'importador.py'. Las cinco primeras hojas replican
 las del libro viejo BaseDatosSpamed (por eso los encabezados raros: se
-mantienen tal cual para que ese libro siga entrando sin tocarlo). Las tres
-ultimas son nuevas: no existian en el Excel original.
+mantienen tal cual para que ese libro siga entrando sin tocarlo; las
+columnas agregadas despues van al final). El resto son nuevas: no existian
+en el Excel original.
 """
 from __future__ import annotations
 
@@ -50,12 +51,18 @@ def _definir() -> None:
     HOJAS.append((
         "Proveedores",
         [("nombre", 24), ("tipo", 16), ("moneda", 12), ("contacto", 22),
-         ("comision%", 12), ("transfiere_neto", 16)],
-        [["Amichi", "Mayorista", "PESOS", "ventas@amichi.com", 12, "SI"]],
+         ("comision%", 12), ("transfiere_neto", 16), ("razon_social", 26),
+         ("cuit", 16), ("telefono", 16), ("email", 26)],
+        [["Amichi", "Mayorista", "PESOS", "Juan Perez", 12, "SI",
+          "Amichi Viajes SA", "30-71234567-1", "11-5555-1234",
+          "ventas@amichi.com"]],
         "El nombre no se puede repetir. La comisión es la que el mayorista "
         "le reconoce a la agencia. En transfiere_neto poné SI si le "
         "mandás la venta menos tu comisión en un solo pago, o NO si le "
-        "pagás el total y después te devuelve la comisión.",
+        "pagás el total y después te devuelve la comisión. El CUIT se "
+        "controla con su dígito verificador (con o sin guiones). Contacto "
+        "y teléfono quedan como el contacto predeterminado, salvo que "
+        "cargues los contactos del operador en la hoja Contactos.",
     ))
 
     HOJAS.append((
@@ -65,16 +72,24 @@ def _definir() -> None:
          ("costo_prov", 14), ("inicio de cotizacion", 18),
          ("fecha reserva", 14), ("vto_seña", 13), ("vto_reserva", 13),
          ("Entrega Voucher", 15), ("transporte", 14), ("hotel", 20),
-         ("regimen", 18), ("excursiones", 24), ("Cancelada", 11)],
+         ("regimen", 18), ("excursiones", 24), ("Cancelada", 11),
+         ("voucher_operador", 16), ("archivo_voucher", 34),
+         ("enviado_contador", 16)],
         [["R2601", "Martinez Lucia (30.111.222)",
           "Medrano Rosa (54.654.524)", "Amichi", "Bariloche", "PESOS",
           1000000, 880000, _hoy(-30), _hoy(-25), _hoy(-20), _hoy(10),
-          "", "Aereo", "Hotel Nahuel", "Media pension", "City tour", ""]],
+          "", "Aereo", "Hotel Nahuel", "Media pension", "City tour", "",
+          _hoy(-5), "", ""]],
         "El file no se puede repetir: es el número que identifica la "
         "operación. En id_cli e id_vend escribí 'Apellido Nombre (DNI)' — "
         "si el DNI está entre paréntesis, la aplicación engancha con el "
         "cliente que ya cargaste. Las fechas van en dd/mm/aaaa. Dejá "
-        "Cancelada vacío salvo que el file esté anulado.",
+        "Cancelada vacío salvo que el file esté anulado. voucher_operador "
+        "es la fecha en que el operador mandó el voucher; en "
+        "archivo_voucher podés poner la ruta completa del archivo (por "
+        "ejemplo C:\\Vouchers\\R2601.pdf) y queda adjuntado al file. "
+        "enviado_contador es la fecha en que le pasaste el file al "
+        "contador; vacío = todavía no.",
     ))
 
     HOJAS.append((
@@ -121,6 +136,41 @@ def _definir() -> None:
          ["R2601", 2, _hoy(35), 375000, ""]],
         "Plan de pagos del cliente: cuándo tendría que pagar cada parte. "
         "No son cobros hechos — los cobros van en la hoja Caja.",
+    ))
+
+
+    # ------------------------------------------------ hojas nuevas (v1.2)
+    HOJAS.append((
+        "Contactos",
+        [("operador", 22), ("nombre", 24), ("rol", 16), ("telefono", 16),
+         ("email", 26), ("predeterminado", 15)],
+        [["Amichi", "Juan Perez", "Comercial", "11-5555-1234",
+          "juan@amichi.com", "SI"],
+         ["Amichi", "Carla Gomez", "Administracion", "11-4444-0000",
+          "admin@amichi.com", "NO"]],
+        "Las personas de contacto de cada operador: comerciales, "
+        "administración, reservas. En operador poné el nombre tal cual "
+        "figura en la hoja Proveedores. Marcá SI en predeterminado en una "
+        "sola por operador: es la que se muestra en la grilla y en los "
+        "documentos (si no marcás ninguna, queda la primera).",
+    ))
+
+    HOJAS.append((
+        "Facturas",
+        [("file", 12), ("emitida_recibida", 17), ("tipo", 18),
+         ("numero", 16), ("fecha", 13), ("monto", 14), ("cae", 17),
+         ("vto_cae", 13), ("cliente_operador", 24), ("archivo", 34),
+         ("nota", 24)],
+        [["R2601", "Emitida", "Factura B", "0001-00000123", _hoy(-25),
+          250000, "75123456789012", _hoy(-15), "Martinez Lucia", "", ""],
+         ["R2601", "Recibida", "Factura A", "0005-00004567", _hoy(-20),
+          880000, "", "", "Amichi", "", ""]],
+        "Facturas de cada file: las que la agencia le emite al cliente "
+        "(Emitida) y las que manda el operador (Recibida). Se registran, no "
+        "se emiten desde la aplicación. El monto va en la moneda del file. "
+        "El CAE tiene 14 dígitos. En archivo podés poner la ruta completa "
+        "del PDF para que quede enlazado. Los tipos tienen que existir en "
+        "Ajustes (Factura A, Factura B, Factura C, Nota de credito A, ...).",
     ))
 
 
@@ -205,7 +255,8 @@ def _hoja_instrucciones(wb) -> None:
                   "las columnas (fila 1), y no agregues filas arriba de los "
                   "títulos: son los que busca la aplicación."),
         ("texto", "3. Podés dejar hojas enteras vacías. Si no tenés "
-                  "servicios, pasajeros o cuotas para cargar, no pasa nada."),
+                  "servicios, pasajeros, cuotas, contactos o facturas para "
+                  "cargar, no pasa nada."),
         ("texto", "4. Cargá primero clientes, vendedores y proveedores. Las "
                   "reservas se enganchan con ellos."),
         ("texto", "5. Las fechas van en formato dd/mm/aaaa."),
