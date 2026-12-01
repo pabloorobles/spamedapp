@@ -34,6 +34,7 @@ os.environ["SPAMED_DATA_DIR"] = str(TMP)
 # Sin esto se abriria una ventana real por cada dialogo que se instancia.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from spamed.core import calculos, db, repo  # noqa: E402
@@ -1101,6 +1102,130 @@ def main() -> int:
                            ventana.reservas.panel_todos.tabla.datos()}
     check(monedas_en_reservas.issubset({"PESOS", "DOLAR"}),
           "las monedas de la grilla siguen separadas, nunca consolidadas ahí")
+
+    seccion("1.2.0: facturas, contador, voucher, contactos, columnas")
+    from spamed.ui import puentes as _puentes
+    from spamed.ui.puentes import PuentePreferencias
+    from spamed.ui.reservas import DialogoFactura, DialogoReserva as _DR
+
+    # Facturas desde Caja (puente), heredan el file del movimiento.
+    pc = PuenteCaja(ventana)
+    check("tipos_factura" in json.loads(pc.listas()),
+          "Caja: listas() trae los tipos de factura")
+    mov_f = repo.Caja.guardar({
+        "tipo": "INGRESO", "fecha": hoy_str, "concepto": "Pago Cliente",
+        "reserva_id": ids["reserva"], "moneda": "PESOS", "monto": 100})
+    r_fac = json.loads(pc.factura_guardar(json.dumps({
+        "movimiento_id": mov_f, "sentido": "Emitida", "tipo": "Factura B",
+        "fecha": hoy_str, "monto": 100, "cae": "12345678901234"})))
+    check(r_fac.get("ok"), "Caja: factura_guardar() desde un movimiento")
+    check(len(json.loads(pc.facturas_listar(mov_f))) == 1,
+          "Caja: facturas_listar() la devuelve")
+    fila_caja = [f for f in json.loads(pc.listar("", "", "", "", ""))["filas"]
+                 if f["id"] == mov_f][0]
+    check(fila_caja["cant_facturas"] == 1, "Caja: la grilla cuenta las facturas")
+    check(not json.loads(pc.factura_guardar(json.dumps({
+        "movimiento_id": mov_f, "sentido": "Emitida", "tipo": "Factura B",
+        "monto": 100, "cae": "12"}))).get("ok"),
+        "Caja: rechaza un CAE mal cargado")
+
+    # Exportar facturas del rango desde Arqueos.
+    destino_zip = TMP / "facturas_ui.zip"
+    _puentes.QFileDialog.getSaveFileName = staticmethod(
+        lambda *a, **k: (str(destino_zip), ""))
+    r_zip = json.loads(PuenteCajaGastos(ventana).facturas_exportar(
+        hoy_str, hoy_str, ""))
+    check(r_zip.get("ok") and destino_zip.exists() and r_zip["cantidad"] >= 1,
+          "Arqueos: exporta el zip de facturas del rango")
+
+    # Factura desde el file (dialogo Qt).
+    dlg_f = probar("Reservas: DialogoFactura abre",
+                   lambda: DialogoFactura({"reserva_id": ids["reserva"],
+                                           "moneda": "PESOS"}, ventana))
+    if dlg_f:
+        dlg_f.sentido.setCurrentIndex(1)
+        dlg_f.monto.setValue(250)
+        dlg_f.guardar()
+        check(any(f["sentido"] == "Recibida" and f["monto"] == 250
+                  for f in repo.Facturas.listar(reserva_id=ids["reserva"])),
+              "Reservas: DialogoFactura guarda una factura recibida")
+    dlg_r = probar("Reservas: el file abre directo en la solapa Facturas",
+                   lambda: _DR(ids["reserva"], ventana, solapa="Facturas"))
+    if dlg_r:
+        check(dlg_r.tabs.tabText(dlg_r.tabs.currentIndex()) == "Facturas"
+              and len(dlg_r.tabla_fact.datos()) >= 2,
+              "Reservas: la solapa Facturas lista las del file y las de caja")
+        dlg_r.f_contador.set_valor(hoy_str)
+        dlg_r.guardar()
+        check(repo.Reservas.obtener(ids["reserva"])["enviado_contador"] == hoy_str,
+              "Reservas: el dialogo guarda la fecha de envio al contador")
+
+    panel_t = ventana.reservas.panel_todos
+    panel_t.cmb_contador.setCurrentIndex(panel_t.cmb_contador.findData("no"))
+    check(all(not f.get("enviado_contador") for f in panel_t.tabla.datos())
+          and not any(f["id"] == ids["reserva"] for f in panel_t.tabla.datos()),
+          "Reservas: el filtro 'sin enviar al contador' excluye el file marcado")
+    panel_t.cmb_contador.setCurrentIndex(0)
+
+    # Columnas configurables (Qt) y su persistencia.
+    tabla_t = panel_t.tabla
+    col_alertas = [t for _, t in tabla_t.columnas].index("Alertas")
+    tabla_t._mostrar_columna(col_alertas, False)
+    tabla_t.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    cfg = json.loads(db.parametro("columnas.qt.reservas.Todos", "{}"))
+    check("Alertas" in cfg.get("ocultas", [])
+          and cfg.get("orden") == {"col": "File", "dir": "desc"},
+          "Reservas: guarda columnas ocultas y orden")
+    from spamed.ui.comunes import Tabla as _Tabla
+    otra = _Tabla(tabla_t.columnas)
+    otra.configurable("reservas.Todos")
+    check(otra.isColumnHidden(col_alertas)
+          and otra.horizontalHeader().sortIndicatorOrder()
+          == Qt.SortOrder.DescendingOrder,
+          "Reservas: al reabrir se restauran columnas y orden")
+    tabla_t._mostrar_todas()
+    btn_cols = tabla_t.boton_columnas()  # referencia: sin padre, Qt lo libera
+    probar("Reservas: el boton Columnas arma su menu",
+           lambda: btn_cols.menu().aboutToShow.emit())
+    check(len(btn_cols.menu().actions()) == len(tabla_t.columnas) + 2,
+          "Reservas: el menu tiene una casilla por columna + 'Mostrar todas'")
+
+    # Preferencias de las tablas web.
+    pp = PuentePreferencias()
+    pp.guardar("caja", json.dumps({"ocultas": ["Detalle"],
+                                   "orden": {"col": "Monto", "dir": "desc"}}))
+    check(json.loads(pp.leer("caja"))["ocultas"] == ["Detalle"],
+          "Web: PuentePreferencias guarda y lee la configuracion")
+    check(json.loads(pp.leer("no_existe")) == {},
+          "Web: una tabla sin configurar arranca de fabrica")
+
+    # Contactos del operador por el puente.
+    pprov = PuenteProveedores(ventana)
+    check("roles" in json.loads(pprov.listas()), "Operadores: listas() trae los roles")
+    json.loads(pprov.contacto_guardar(json.dumps({
+        "proveedor_id": ids["proveedor"], "nombre": "Comercial Uno",
+        "rol": "Comercial", "telefono": "999", "predeterminado": 1})))
+    fila_prov = [p for p in json.loads(pprov.listar("", False))["filas"]
+                 if p["id"] == ids["proveedor"]][0]
+    check(fila_prov["contacto"] == "Comercial Uno"
+          and fila_prov["contacto_rol"] == "Comercial"
+          and "promedio" in fila_prov,
+          "Operadores: la grilla muestra el contacto predeterminado y el promedio")
+    check(not json.loads(pprov.guardar(json.dumps({
+        "id": ids["proveedor"], "nombre": fila_prov["nombre"],
+        "cuit": "11-11111111-1"}))).get("ok"),
+        "Operadores: rechaza un CUIT invalido")
+
+    # Inicio -> Reservas por estado.
+    ventana.ver_reservas_por_estado("Vencido", "PESOS", hoy_str, hoy_str)
+    check(ventana.paginas.currentWidget() is ventana.reservas
+          and ventana.reservas.tabs.currentWidget()
+          is ventana.reservas.paneles_estado["Vencido"],
+          "Inicio: un estado lleva a Reservas, a la pestaña de ese estado")
+    pv = ventana.reservas.paneles_estado["Vencido"]
+    check(pv.desde.valor() == hoy_str and pv.cmb_moneda.currentData() == "PESOS",
+          "Inicio: pasa el mismo periodo y moneda")
+    pv.filtrar("", "", "")
 
     seccion("Tema claro y oscuro")
     probar("cambia a oscuro", lambda: ventana.cambiar_tema("oscuro"))

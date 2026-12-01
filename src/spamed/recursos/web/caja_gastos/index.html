@@ -34,7 +34,7 @@
     </div>
     <div class="panel" style="padding:0; overflow:hidden">
       <div class="tabla-wrap">
-        <table>
+        <table data-config="gastos_fijos">
           <thead><tr><th>Concepto</th><th>Mon.</th><th class="num">Importe</th>
             <th>Día</th><th>Periodicidad</th><th>Vigencia</th><th>Medio</th>
             <th>Activo</th><th>Último generado</th></tr></thead>
@@ -57,7 +57,7 @@
     </div>
     <div class="panel" style="padding:0; overflow:hidden">
       <div class="tabla-wrap">
-        <table>
+        <table data-config="gastos_extra">
           <thead><tr><th>Fecha</th><th>Concepto</th><th>Mon.</th>
             <th class="num">Monto</th><th>Medio</th><th>Detalle</th></tr></thead>
           <tbody id="tablaExtra"></tbody>
@@ -79,12 +79,31 @@
     </div>
     <div class="panel" style="padding:0; overflow:hidden">
       <div class="tabla-wrap">
-        <table>
+        <table data-config="arqueos">
           <thead><tr><th>Fecha</th><th>Mon.</th><th class="num">Sistema</th>
             <th class="num">Contado</th><th class="num">Diferencia</th><th>Nota</th></tr></thead>
           <tbody id="tablaArqueos"></tbody>
         </table>
       </div>
+    </div>
+
+    <div class="panel">
+      <h2>Exportar facturas</h2>
+      <div class="modal__nota" style="margin:-8px 0 14px">
+        Arma un .zip con los archivos de todas las facturas (emitidas y
+        recibidas) del rango, más un Excel con el índice: tipo, número, CAE y
+        monto. Si un archivo se movió de carpeta, queda anotado como faltante.
+        Por defecto el rango va desde el último arqueo hasta hoy.
+      </div>
+      <div class="filtros" style="margin:0">
+        <label for="fxDesde">Desde</label>
+        <input class="campo" type="date" id="fxDesde">
+        <label for="fxHasta">Hasta</label>
+        <input class="campo" type="date" id="fxHasta">
+        <select class="campo" id="fxMoneda"><option value="">Todas las monedas</option></select>
+        <button class="btn btn-acento" id="btnExportarFacturas" type="button">Exportar facturas</button>
+      </div>
+      <div class="modal__nota" id="resExportFacturas" style="margin:12px 0 0"></div>
     </div>
   </section>
 

@@ -46,6 +46,15 @@ SEED_LISTAS: dict[str, list[str]] = {
         "Solo alojamiento", "Desayuno", "Media pension",
         "Pension completa", "All inclusive",
     ],
+    "tipo_factura": [
+        "Factura A", "Factura B", "Factura C", "Factura E",
+        "Nota de credito A", "Nota de credito B", "Nota de credito C",
+        "Nota de debito A", "Nota de debito B", "Nota de debito C",
+        "Recibo", "Otro",
+    ],
+    "rol_contacto": [
+        "Comercial", "Reservas", "Administracion", "Cobranzas", "Otro",
+    ],
     "motivo_cancelacion": [
         "Cambio de planes", "Problema economico",
         "Mejor oferta de la competencia", "Problema de salud", "Otro",
@@ -154,6 +163,11 @@ MIGRACIONES: list[tuple[str, str, str]] = [
     ("gastos_fijos", "fecha_fin", "TEXT"),
     ("gastos_fijos", "cantidad_cuotas", "INTEGER"),
     ("gastos_fijos", "cuotas_generadas", "INTEGER NOT NULL DEFAULT 0"),
+    # 1.2.0
+    ("reservas", "enviado_contador", "TEXT"),
+    ("adjuntos", "categoria", "TEXT"),
+    ("proveedores", "razon_social", "TEXT"),
+    ("proveedores", "cuit", "TEXT"),
 ]
 
 
@@ -178,6 +192,7 @@ def _migrar(con: sqlite3.Connection) -> None:
                 "ON adjuntos(vendedor_id)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_adj_movimiento "
                 "ON adjuntos(movimiento_id)")
+    sembrar_contactos(con)
     # La vista se recrea siempre: su definicion cambia entre versiones y
     # CREATE VIEW IF NOT EXISTS no actualiza una vista que ya existe.
     con.execute("DROP VIEW IF EXISTS v_reservas_saldos")
@@ -186,6 +201,24 @@ def _migrar(con: sqlite3.Connection) -> None:
     if inicio >= 0:
         con.executescript(sql[inicio:])
     con.commit()
+
+
+def sembrar_contactos(con: sqlite3.Connection) -> None:
+    """El contacto/telefono que cada operador ya tenia cargado (de una base
+    anterior a 1.2.0, o recien importado del Excel) pasa a ser su contacto
+    predeterminado en proveedor_contactos. Idempotente: solo toca operadores
+    que no tienen ningun contacto."""
+    con.execute(
+        """INSERT INTO proveedor_contactos
+               (proveedor_id, nombre, telefono, predeterminado)
+           SELECT p.id,
+                  COALESCE(NULLIF(TRIM(p.contacto), ''), 'Contacto'),
+                  NULLIF(TRIM(p.telefono), ''), 1
+           FROM proveedores p
+           WHERE (COALESCE(TRIM(p.contacto), '') <> ''
+                  OR COALESCE(TRIM(p.telefono), '') <> '')
+             AND NOT EXISTS (SELECT 1 FROM proveedor_contactos pc
+                             WHERE pc.proveedor_id = p.id)""")
 
 
 # ---------------------------------------------------------------- utilidades

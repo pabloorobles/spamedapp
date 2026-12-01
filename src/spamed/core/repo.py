@@ -273,9 +273,31 @@ class Proveedores:
         if solo_activos:
             sql += " AND p.activo = 1"
         if texto:
-            sql += " AND (p.nombre LIKE ? OR p.tipo LIKE ? OR p.contacto LIKE ?)"
-            par += [f"%{texto}%"] * 3
+            sql += (" AND (p.nombre LIKE ? OR p.tipo LIKE ? OR p.contacto LIKE ?"
+                    " OR p.razon_social LIKE ? OR p.cuit LIKE ?"
+                    " OR EXISTS (SELECT 1 FROM proveedor_contactos pc"
+                    "            WHERE pc.proveedor_id = p.id"
+                    "              AND (pc.nombre LIKE ? OR pc.telefono LIKE ?)))")
+            par += [f"%{texto}%"] * 7
         sql += " ORDER BY p.nombre"
+
+        # Valor promedio de los files, por moneda (nunca se mezclan). Sin
+        # los cancelados: un file anulado no es una venta.
+        promedio_por_prov: dict[int, dict[str, float]] = {}
+        for g in db.query(
+            """SELECT proveedor_id, moneda, AVG(importe_cliente) prom
+               FROM reservas WHERE cancelada = 0
+               GROUP BY proveedor_id, moneda"""):
+            if g["prom"]:
+                promedio_por_prov.setdefault(g["proveedor_id"], {})[g["moneda"]] = (
+                    round(float(g["prom"]), 2))
+
+        # Contacto predeterminado (nombre + rol) para la grilla.
+        pred = {f["proveedor_id"]: dict(f) for f in db.query(
+            "SELECT * FROM proveedor_contactos WHERE predeterminado = 1")}
+        cant_contactos = {f["proveedor_id"]: f["n"] for f in db.query(
+            "SELECT proveedor_id, COUNT(*) n FROM proveedor_contactos "
+            "GROUP BY proveedor_id")}
 
         # Lo efectivamente pagado, por moneda (nunca se mezclan pesos y
         # dolares). Incluye files cancelados: es plata que ya salio, mas
@@ -292,6 +314,11 @@ class Proveedores:
         for f in db.query(sql, tuple(par)):
             d = dict(f)
             d["facturado"] = facturado_por_prov.get(d["id"], {})
+            d["promedio"] = promedio_por_prov.get(d["id"], {})
+            c = pred.get(d["id"]) or {}
+            d["contacto_rol"] = c.get("rol") or ""
+            d["contacto_email"] = c.get("email") or ""
+            d["cant_contactos"] = cant_contactos.get(d["id"], 0)
             out.append(d)
         return out
 
@@ -306,13 +333,31 @@ class Proveedores:
         pctp = float(datos.get("comision_pct") or 0)
         if not 0 <= pctp <= 100:
             raise ErrorNegocio("La comisión del mayorista debe ir de 0 a 100.")
+        datos = dict(datos)
+        if "cuit" in datos:
+            try:
+                datos["cuit"] = calculos.normalizar_cuit(datos.get("cuit"))
+            except ValueError as e:
+                raise ErrorNegocio(str(e)) from e
+        # Con contactos cargados, contacto/telefono son un reflejo del
+        # predeterminado (ver ProveedorContactos): no se pisan desde aca.
+        if datos.get("id") and ProveedorContactos.listar(int(datos["id"])):
+            datos.pop("contacto", None)
+            datos.pop("telefono", None)
         try:
             if datos.get("id"):
                 _actualizar("proveedores", int(datos["id"]), datos)
-                return int(datos["id"])
-            return _insertar("proveedores", datos)
+                id_ = int(datos["id"])
+            else:
+                id_ = _insertar("proveedores", datos)
         except sqlite3.IntegrityError as e:
             raise ErrorNegocio("Ya existe un proveedor con ese nombre.") from e
+        # Sin contactos todavia: el contacto/telefono tipeado pasa a ser el
+        # contacto predeterminado.
+        con = db.conectar()
+        db.sembrar_contactos(con)
+        con.commit()
+        return id_
 
     @staticmethod
     def eliminar(id_: int) -> None:
@@ -324,6 +369,83 @@ class Proveedores:
                 f"No se puede eliminar: tiene {usos['n']} reserva(s) asociada(s)."
             )
         db.execute("DELETE FROM proveedores WHERE id = ?", (id_,))
+
+
+class ProveedorContactos:
+    """Personas de contacto de un operador (comerciales, administracion...).
+
+    Una sola es la predeterminada, y sus datos se copian a
+    proveedores.contacto / proveedores.telefono: asi los vouchers, las
+    exportaciones y todo lo que ya leia esos dos campos sigue andando sin
+    cambios. El primer contacto que se carga queda predeterminado solo.
+    """
+
+    @staticmethod
+    def listar(proveedor_id: int) -> list[dict[str, Any]]:
+        return [dict(f) for f in db.query(
+            "SELECT * FROM proveedor_contactos WHERE proveedor_id = ? "
+            "ORDER BY predeterminado DESC, nombre", (proveedor_id,))]
+
+    @staticmethod
+    def guardar(datos: dict[str, Any]) -> int:
+        d = dict(datos)
+        if not d.get("proveedor_id"):
+            raise ErrorNegocio("El contacto tiene que pertenecer a un operador.")
+        if not str(d.get("nombre") or "").strip():
+            raise ErrorNegocio("El nombre del contacto es obligatorio.")
+        pid = int(d["proveedor_id"])
+        hay = db.query_one(
+            "SELECT COUNT(*) n FROM proveedor_contactos WHERE proveedor_id = ?"
+            " AND id <> ?", (pid, int(d.get("id") or 0)))
+        if not (hay and hay["n"]):
+            d["predeterminado"] = 1  # el unico contacto es el predeterminado
+        d["predeterminado"] = 1 if d.get("predeterminado") else 0
+        if d.get("id"):
+            _actualizar("proveedor_contactos", int(d["id"]), d)
+            id_ = int(d["id"])
+        else:
+            id_ = _insertar("proveedor_contactos", d)
+        if d["predeterminado"]:
+            ProveedorContactos.hacer_predeterminado(id_)
+        else:
+            ProveedorContactos._sincronizar(pid)
+        return id_
+
+    @staticmethod
+    def hacer_predeterminado(id_: int) -> None:
+        f = db.query_one(
+            "SELECT proveedor_id FROM proveedor_contactos WHERE id = ?", (id_,))
+        if not f:
+            raise ErrorNegocio("No se encontró el contacto.")
+        db.execute(
+            "UPDATE proveedor_contactos SET predeterminado = (id = ?) "
+            "WHERE proveedor_id = ?", (id_, f["proveedor_id"]))
+        ProveedorContactos._sincronizar(f["proveedor_id"])
+
+    @staticmethod
+    def eliminar(id_: int) -> None:
+        f = db.query_one(
+            "SELECT proveedor_id FROM proveedor_contactos WHERE id = ?", (id_,))
+        db.execute("DELETE FROM proveedor_contactos WHERE id = ?", (id_,))
+        if f:
+            ProveedorContactos._sincronizar(f["proveedor_id"])
+
+    @staticmethod
+    def _sincronizar(proveedor_id: int) -> None:
+        """Garantiza que haya exactamente un predeterminado (si hay algun
+        contacto) y copia sus datos a la ficha del operador."""
+        filas = ProveedorContactos.listar(proveedor_id)
+        pred = [c for c in filas if c["predeterminado"]]
+        if filas and len(pred) != 1:
+            elegido = pred[0] if pred else filas[0]
+            db.execute(
+                "UPDATE proveedor_contactos SET predeterminado = (id = ?) "
+                "WHERE proveedor_id = ?", (elegido["id"], proveedor_id))
+            pred = [elegido]
+        c = pred[0] if pred else {}
+        db.execute(
+            "UPDATE proveedores SET contacto = ?, telefono = ? WHERE id = ?",
+            (c.get("nombre"), c.get("telefono"), proveedor_id))
 
 
 class ProveedorVariantes:
@@ -375,7 +497,7 @@ class Reservas:
     CAMPOS_FECHA = (
         "fecha_cotizacion", "fecha_reserva", "fecha_vto_sena",
         "fecha_vto_reserva", "fecha_entrega_voucher", "voucher_recibido",
-        "fecha_salida", "fecha_regreso",
+        "enviado_contador", "fecha_salida", "fecha_regreso",
     )
 
     @staticmethod
@@ -398,9 +520,16 @@ class Reservas:
                vendedor_id: int | None = None,
                desde: str | None = None, hasta: str | None = None,
                solo_con_saldo: bool = False,
-               campo_fecha: str = "reserva") -> list[dict[str, Any]]:
+               campo_fecha: str = "reserva",
+               contador: str = "") -> list[dict[str, Any]]:
+        """contador: '' = todos, 'si' = ya enviados al contador, 'no' = sin
+        enviar."""
         sql = "SELECT * FROM v_reservas_saldos WHERE 1=1"
         p: list[Any] = []
+        if contador == "si":
+            sql += " AND enviado_contador IS NOT NULL"
+        elif contador == "no":
+            sql += " AND enviado_contador IS NULL"
         if texto:
             sql += (" AND (file LIKE ? OR cliente LIKE ? OR destino LIKE ?"
                     " OR proveedor LIKE ? OR vendedor LIKE ?)")
@@ -522,7 +651,8 @@ class Reservas:
             raise ErrorNegocio("No se encontró el file a duplicar.")
         d = {k: orig[k] for k in orig.keys()
              if k not in ("id", "file", "creado_en", "actualizado_en",
-                          "fecha_entrega_voucher", "devolucion",
+                          "fecha_entrega_voucher", "voucher_recibido",
+                          "enviado_contador", "devolucion",
                           "cancelada", "motivo_cancelacion")}
         d["file"] = nuevo_file or Reservas.sugerir_file()
         d["fecha_cotizacion"] = date.today().isoformat()
@@ -606,6 +736,42 @@ class Reservas:
         )
 
     @staticmethod
+    def marcar_enviado_contador(id_: int, fecha: str | None = None,
+                                enviado: bool = True) -> None:
+        """Marca (o desmarca, con enviado=False) que el file se le mando al
+        contador."""
+        valor = (calculos.iso(fecha) or date.today().isoformat()) if enviado else None
+        db.execute(
+            "UPDATE reservas SET enviado_contador = ?,"
+            " actualizado_en = datetime('now','localtime') WHERE id = ?",
+            (valor, id_),
+        )
+
+    @staticmethod
+    def adjuntar_voucher(id_: int, ruta: str, titulo: str = "") -> int:
+        """Guarda el voucher que mando el operador como adjunto del file. Si
+        todavia no se habia marcado el voucher como recibido, lo marca con
+        la fecha de hoy (adjuntarlo es la prueba de que llego)."""
+        if not Reservas.crudo(id_):
+            raise ErrorNegocio("No se encontró el file.")
+        adj = Adjuntos.guardar({
+            "reserva_id": id_, "ruta": ruta, "categoria": "voucher_operador",
+            "titulo": titulo or f"Voucher del operador - {Path(ruta).name}",
+        })
+        db.execute(
+            "UPDATE reservas SET voucher_recibido = date('now','localtime'),"
+            " actualizado_en = datetime('now','localtime')"
+            " WHERE id = ? AND voucher_recibido IS NULL", (id_,))
+        return adj
+
+    @staticmethod
+    def vouchers_operador(id_: int) -> list[dict[str, Any]]:
+        return [dict(f) for f in db.query(
+            "SELECT * FROM adjuntos WHERE reserva_id = ? "
+            "AND categoria = 'voucher_operador' ORDER BY agregado_en DESC",
+            (id_,))]
+
+    @staticmethod
     def eliminar(id_: int) -> None:
         movs = db.query_one(
             "SELECT COUNT(*) n FROM movimientos WHERE reserva_id = ?", (id_,)
@@ -625,7 +791,9 @@ class Caja:
     def listar(texto: str = "", tipo: str = "", moneda: str = "",
                desde: str | None = None, hasta: str | None = None,
                reserva_id: int | None = None) -> list[sqlite3.Row]:
-        sql = """SELECT m.*, r.file, c.apellido || ', ' || c.nombre AS cliente
+        sql = """SELECT m.*, r.file, c.apellido || ', ' || c.nombre AS cliente,
+                        (SELECT COUNT(*) FROM facturas fa
+                         WHERE fa.movimiento_id = m.id) AS cant_facturas
                  FROM movimientos m
                  LEFT JOIN reservas r ON r.id = m.reserva_id
                  LEFT JOIN clientes c ON c.id = r.cliente_id
@@ -716,6 +884,7 @@ class Caja:
             )
         else:
             db.execute("DELETE FROM movimientos WHERE id = ?", (id_,))
+        Facturas.limpiar_huerfanas()
 
     @staticmethod
     def cambio_moneda(fecha: str, moneda_origen: str, monto_origen: float,
@@ -1234,6 +1403,190 @@ class Adjuntos:
     @staticmethod
     def eliminar(id_: int) -> None:
         db.execute("DELETE FROM adjuntos WHERE id = ?", (id_,))
+
+
+# =========================================================== FACTURAS
+
+class Facturas:
+    """Registro de facturas emitidas (al cliente) y recibidas (del operador
+    o de un gasto). Solo se registran: la emision es por fuera de la app."""
+
+    SENTIDOS = ("Emitida", "Recibida")
+
+    @staticmethod
+    def listar(reserva_id: int | None = None,
+               movimiento_id: int | None = None,
+               desde: str | None = None, hasta: str | None = None,
+               moneda: str = "", sentido: str = "") -> list[dict[str, Any]]:
+        sql = """SELECT f.*, r.file,
+                        m.concepto AS movimiento_concepto,
+                        m.fecha    AS movimiento_fecha
+                 FROM facturas f
+                 LEFT JOIN reservas r    ON r.id = f.reserva_id
+                 LEFT JOIN movimientos m ON m.id = f.movimiento_id
+                 WHERE 1=1"""
+        p: list[Any] = []
+        if reserva_id:
+            sql += " AND f.reserva_id = ?"
+            p.append(reserva_id)
+        if movimiento_id:
+            sql += " AND f.movimiento_id = ?"
+            p.append(movimiento_id)
+        if desde:
+            sql += " AND f.fecha >= ?"
+            p.append(calculos.iso(desde) or desde)
+        if hasta:
+            sql += " AND f.fecha <= ?"
+            p.append(calculos.iso(hasta) or hasta)
+        if moneda:
+            sql += " AND f.moneda = ?"
+            p.append(moneda)
+        if sentido:
+            sql += " AND f.sentido = ?"
+            p.append(sentido)
+        sql += " ORDER BY f.fecha DESC, f.id DESC"
+        return [dict(f) for f in db.query(sql, tuple(p))]
+
+    @staticmethod
+    def obtener(id_: int) -> dict[str, Any] | None:
+        f = db.query_one("SELECT * FROM facturas WHERE id = ?", (id_,))
+        return dict(f) if f else None
+
+    @staticmethod
+    def guardar(datos: dict[str, Any]) -> int:
+        d = {k: (v.strip() if isinstance(v, str) else v)
+             for k, v in dict(datos).items()}
+        if d.get("sentido") not in Facturas.SENTIDOS:
+            raise ErrorNegocio("Indicá si la factura es Emitida o Recibida.")
+        if not d.get("tipo"):
+            raise ErrorNegocio("Elegí el tipo de factura.")
+        try:
+            monto = float(d.get("monto") or 0)
+        except (TypeError, ValueError) as e:
+            raise ErrorNegocio("El monto no es un número válido.") from e
+        if monto <= 0:
+            raise ErrorNegocio("El monto de la factura debe ser mayor a cero.")
+        d["monto"] = monto
+        d["fecha"] = calculos.iso(d.get("fecha")) or date.today().isoformat()
+        d["cae_vto"] = calculos.iso(d.get("cae_vto"))
+        cae = "".join(ch for ch in str(d.get("cae") or "") if ch.isdigit())
+        if d.get("cae") and len(cae) != 14:
+            raise ErrorNegocio("El CAE tiene que tener 14 dígitos.")
+        d["cae"] = cae or None
+
+        # Desde caja: hereda el file del movimiento, para que la factura
+        # tambien aparezca en el file.
+        if d.get("movimiento_id"):
+            m = db.query_one(
+                "SELECT reserva_id, moneda FROM movimientos WHERE id = ?",
+                (d["movimiento_id"],))
+            if not m:
+                raise ErrorNegocio("No se encontró el movimiento de caja.")
+            if not d.get("reserva_id") and m["reserva_id"]:
+                d["reserva_id"] = m["reserva_id"]
+            d.setdefault("moneda", m["moneda"])
+        if not d.get("reserva_id") and not d.get("movimiento_id"):
+            raise ErrorNegocio(
+                "La factura tiene que pertenecer a un file o a un movimiento "
+                "de caja.")
+        if d.get("reserva_id"):
+            r = db.query_one("SELECT moneda, file FROM reservas WHERE id = ?",
+                             (d["reserva_id"],))
+            if not r:
+                raise ErrorNegocio("No se encontró el file.")
+            if d.get("moneda") and d["moneda"] != r["moneda"]:
+                raise ErrorNegocio(
+                    f"El file {r['file']} opera en {r['moneda']}; la factura "
+                    "debe estar en la misma moneda.")
+            d.setdefault("moneda", r["moneda"])
+        d["moneda"] = d.get("moneda") or "PESOS"
+        if d.get("id"):
+            _actualizar("facturas", int(d["id"]), d)
+            return int(d["id"])
+        return _insertar("facturas", d)
+
+    @staticmethod
+    def eliminar(id_: int) -> None:
+        db.execute("DELETE FROM facturas WHERE id = ?", (id_,))
+
+    @staticmethod
+    def limpiar_huerfanas() -> int:
+        """Borra las facturas que quedaron sin file ni movimiento (se borro
+        el movimiento del que colgaban)."""
+        con = db.conectar()
+        cur = con.execute(
+            "DELETE FROM facturas WHERE reserva_id IS NULL "
+            "AND movimiento_id IS NULL")
+        con.commit()
+        return cur.rowcount
+
+    COLUMNAS_INDICE = [
+        ("fecha", "Fecha"), ("sentido", "Emitida/Recibida"), ("tipo", "Tipo"),
+        ("numero", "Número"), ("contraparte", "Cliente/Operador"),
+        ("file", "File"), ("moneda", "Moneda"), ("monto", "Monto"),
+        ("cae", "CAE"), ("cae_vto", "Vto. CAE"), ("archivo", "Archivo"),
+        ("nota", "Nota"),
+    ]
+
+    @staticmethod
+    def exportar_zip(desde: str, hasta: str, destino: Path | None = None,
+                     moneda: str = "") -> dict[str, Any]:
+        """Arma un .zip con los archivos de las facturas del rango y un
+        indice en Excel. Devuelve {'ruta', 'cantidad', 'faltantes'}.
+
+        Los archivos se guardan por ruta (igual que los adjuntos): si el
+        usuario movio uno de carpeta no se puede incluir, y queda anotado
+        en el indice como faltante en lugar de cortar la exportacion."""
+        import tempfile
+        import zipfile
+        from datetime import datetime
+
+        from . import config, exportador
+
+        d_iso = calculos.iso(desde)
+        h_iso = calculos.iso(hasta)
+        if not d_iso or not h_iso:
+            raise ErrorNegocio("Elegí las dos fechas del rango.")
+        if h_iso < d_iso:
+            raise ErrorNegocio("La fecha 'hasta' no puede ser anterior a 'desde'.")
+        filas = Facturas.listar(desde=d_iso, hasta=h_iso, moneda=moneda)
+        if not filas:
+            raise ErrorNegocio("No hay facturas cargadas en ese rango.")
+        if destino is None:
+            marca = datetime.now().strftime("%Y%m%d_%H%M%S")
+            destino = config.dir_exports() / f"Facturas_{d_iso}_a_{h_iso}_{marca}.zip"
+        destino = Path(destino)
+
+        usados: set[str] = set()
+        faltantes = 0
+        with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in filas:
+                ruta = Path(str(f.get("ruta") or ""))
+                if not f.get("ruta"):
+                    f["archivo"] = "(sin archivo)"
+                    continue
+                if not ruta.is_file():
+                    f["archivo"] = f"FALTA: {ruta}"
+                    faltantes += 1
+                    continue
+                base = "_".join(x for x in (
+                    f["fecha"], f["sentido"], f["tipo"], f.get("numero") or "",
+                ) if x).replace("/", "-").replace("\\", "-").replace(" ", "_")
+                nombre = f"{base}{ruta.suffix}"
+                n = 2
+                while nombre in usados:
+                    nombre = f"{base}_{n}{ruta.suffix}"
+                    n += 1
+                usados.add(nombre)
+                z.write(ruta, nombre)
+                f["archivo"] = nombre
+            with tempfile.TemporaryDirectory() as tmp:
+                indice = exportador.a_excel(
+                    filas, Facturas.COLUMNAS_INDICE,
+                    Path(tmp) / "indice.xlsx", titulo_hoja="Facturas")
+                z.write(indice, f"indice{indice.suffix}")
+        return {"ruta": str(destino), "cantidad": len(filas),
+                "faltantes": faltantes}
 
 
 # =========================================================== SEGUIMIENTOS

@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_NAME = "Spamed Travel"
 APP_ID = "SpamedTravel"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 ORG_NAME = "Spamed Travel"
 
 # Porcentaje minimo de cobro para considerar una reserva "senada".

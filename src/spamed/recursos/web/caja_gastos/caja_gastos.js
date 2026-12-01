@@ -209,6 +209,14 @@
       }).join("");
       $("tablaArqueos").innerHTML = cuerpo ||
         "<tr><td colspan='6' class='vacio'>Sin arqueos cargados.</td></tr>";
+      // Rango sugerido para exportar facturas: desde el ultimo arqueo
+      // hasta hoy (solo si el usuario no eligio otro).
+      var hoy = new Date().toISOString().slice(0, 10);
+      if (!$("fxHasta").value) $("fxHasta").value = hoy;
+      if (!$("fxDesde").value) {
+        $("fxDesde").value = filasArqueos.length ? filasArqueos[0].fecha
+                                                 : hoy.slice(0, 8) + "01";
+      }
       Array.prototype.forEach.call($("tablaArqueos").querySelectorAll("tr[data-id]"), function (tr) {
         tr.addEventListener("click", function () {
           arqueoSel = filasArqueos.filter(function (f) { return f.id === Number(tr.getAttribute("data-id")); })[0];
@@ -219,6 +227,19 @@
         });
       });
     });
+  }
+
+  function exportarFacturas() {
+    $("resExportFacturas").textContent = "";
+    puente.facturas_exportar($("fxDesde").value, $("fxHasta").value, $("fxMoneda").value,
+      function (json) {
+        var r = JSON.parse(json);
+        if (r.cancelado) return;
+        if (!r.ok) { $("resExportFacturas").textContent = r.error; return; }
+        $("resExportFacturas").textContent = r.cantidad + " factura(s) exportada(s) a " +
+          r.ruta + (r.faltantes ? ". Atención: " + r.faltantes +
+          " archivo(s) no se encontraron (figuran como FALTA en el índice)." : ".");
+      });
   }
 
   function calcularArqueo() {
@@ -257,6 +278,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
     puente.listas(function (json) {
       var l = JSON.parse(json);
       llenarSelect($("gfConcepto"), l.conceptos_egreso);
@@ -267,6 +289,7 @@
       llenarSelect($("exMoneda"), l.monedas);
       llenarSelect($("exMedio"), l.medios_pago, "—");
       llenarSelect($("arMoneda"), l.monedas);
+      llenarSelect($("fxMoneda"), l.monedas, "Todas las monedas");
       refrescar();
     });
 
@@ -297,6 +320,7 @@
     $("formExtra").addEventListener("submit", guardarExtra);
 
     $("btnNuevoArqueo").addEventListener("click", abrirArqueo);
+    $("btnExportarFacturas").addEventListener("click", exportarFacturas);
     $("btnEliminarArqueo").addEventListener("click", function () {
       if (!arqueoSel) return;
       if (!window.confirm("¿Eliminar el arqueo?")) return;

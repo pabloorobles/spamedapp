@@ -149,6 +149,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
 
     for (var m = 1; m <= 12; m++) {
       var op = document.createElement("option");

@@ -31,12 +31,13 @@
       <button class="btn btn-suave" id="btnExportar" type="button">Exportar</button>
     </div>
     <div class="tabla-wrap">
-      <table>
+      <table data-config="operadores">
         <thead>
           <tr>
-            <th>Nombre</th><th>Tipo</th><th>Moneda</th>
-            <th class="num">Comisión</th><th>Paga neto</th><th>Contacto</th>
-            <th>Teléfono</th><th class="num">Files</th>
+            <th>Nombre</th><th>Razón social</th><th>CUIT</th><th>Tipo</th><th>Moneda</th>
+            <th class="num">Comisión</th><th>Paga neto</th><th>Comercial</th>
+            <th>Teléfono</th><th class="num">Contactos</th><th class="num">Files</th>
+            <th class="num">Promedio por file</th>
             <th class="num">Facturación</th><th>Activo</th>
           </tr>
         </thead>
@@ -53,6 +54,10 @@
       <form id="formOperador">
         <label for="opNombre">Nombre *</label>
         <input class="campo" id="opNombre" required>
+        <label for="opRazon">Razón social</label>
+        <input class="campo" id="opRazon">
+        <label for="opCuit">CUIT</label>
+        <input class="campo" id="opCuit" placeholder="20-12345678-6" maxlength="13">
         <label for="opTipo">Tipo</label>
         <select class="campo" id="opTipo"><option value="">—</option></select>
         <label for="opMoneda">Moneda habitual *</label>
@@ -61,11 +66,7 @@
         <input class="campo" type="number" id="opComision" min="0" max="100" step="0.01" value="0">
         <label class="check"><input type="checkbox" id="opNeto" checked>
           Se le transfiere el neto</label>
-        <label for="opContacto">Contacto</label>
-        <input class="campo" id="opContacto">
-        <label for="opTelefono">Teléfono</label>
-        <input class="campo" id="opTelefono">
-        <label for="opEmail">Email</label>
+        <label for="opEmail">Email general</label>
         <input class="campo" type="email" id="opEmail">
         <label for="opObservaciones">Observaciones</label>
         <textarea class="campo" id="opObservaciones" rows="3"></textarea>
@@ -76,6 +77,43 @@
           <button type="submit" class="btn btn-primario">Guardar</button>
         </div>
       </form>
+
+      <div class="modal__nota" id="notaContactos">
+        Los comerciales y demás contactos se cargan una vez guardado el operador.
+      </div>
+
+      <!-- Solo con el operador ya guardado: los contactos necesitan su id. -->
+      <div id="bloqueContactos" hidden>
+        <div class="panel__sub">Contactos (comerciales, reservas, administración…)</div>
+        <div class="modal__nota">
+          Podés cargar varias personas. La marcada como predeterminada es la
+          que aparece en la grilla de operadores y en los documentos.
+        </div>
+        <div class="modal__error" id="errorContacto" hidden></div>
+        <form id="formContacto">
+          <label for="coNombre">Nombre *</label>
+          <input class="campo" id="coNombre">
+          <label for="coRol">Rol</label>
+          <select class="campo" id="coRol"><option value="">—</option></select>
+          <label for="coTelefono">Teléfono</label>
+          <input class="campo" id="coTelefono">
+          <label for="coEmail">Email</label>
+          <input class="campo" type="email" id="coEmail">
+          <label class="check"><input type="checkbox" id="coPred"> Predeterminado</label>
+          <div class="modal__acciones" style="justify-content:flex-start">
+            <button type="submit" class="btn btn-primario" id="btnGuardarContacto">Agregar contacto</button>
+            <button type="button" class="btn btn-suave" id="btnCancelarContacto" hidden>
+              Cancelar edición</button>
+          </div>
+        </form>
+        <div class="tabla-wrap">
+          <table>
+            <thead><tr><th>Nombre</th><th>Rol</th><th>Teléfono</th><th>Email</th>
+              <th>Predeterminado</th><th></th></tr></thead>
+            <tbody id="tablaContactos"></tbody>
+          </table>
+        </div>
+      </div>
 
       <!-- Solo con el operador ya guardado: las variantes necesitan su id. -->
       <div id="bloqueVariantes" hidden>

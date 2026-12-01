@@ -28,6 +28,8 @@ ETIQUETAS = {
     "canal": "Cómo nos conoció el cliente",
     "canal_contacto": "Canales de contacto",
     "tipo_proveedor": "Tipos de operador",
+    "rol_contacto": "Roles de contacto del operador",
+    "tipo_factura": "Tipos de factura",
     "transporte": "Tipos de transporte",
     "regimen": "Regímenes de alojamiento",
     "servicio": "Tipos de servicio",

@@ -148,6 +148,11 @@ class VistaWeb(QWidget):
         self.puente = puente
         if puente is not None:
             self.canal.registerObject("puente", puente)
+        # Comun a todas las pantallas: columnas visibles y orden de las
+        # tablas (comun/util.js::tablasConfigurables).
+        from .puentes import PuentePreferencias
+        self.preferencias = PuentePreferencias(self)
+        self.canal.registerObject("preferencias", self.preferencias)
         self.view.page().setWebChannel(self.canal)
 
         # El tema de la pagina lo maneja la app (parametro "tema", el

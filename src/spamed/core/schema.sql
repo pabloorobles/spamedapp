@@ -34,8 +34,13 @@ CREATE TABLE IF NOT EXISTS vendedores (
 CREATE TABLE IF NOT EXISTS proveedores (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre          TEXT    NOT NULL UNIQUE,
+    razon_social    TEXT,
+    cuit            TEXT,
     tipo            TEXT,
     moneda          TEXT    NOT NULL DEFAULT 'PESOS',
+    -- contacto/telefono reflejan al contacto predeterminado de
+    -- proveedor_contactos (se sincronizan solos); se conservan para que
+    -- vouchers, exportaciones e importador sigan leyendo lo mismo.
     contacto        TEXT,
     telefono        TEXT,
     email           TEXT,
@@ -63,6 +68,21 @@ CREATE TABLE IF NOT EXISTS proveedor_variantes (
 );
 CREATE INDEX IF NOT EXISTS ix_provvar_proveedor ON proveedor_variantes(proveedor_id);
 
+-- Personas de contacto del operador (comerciales, administracion, etc.).
+-- Una sola puede ser la predeterminada: es la que se copia a
+-- proveedores.contacto / proveedores.telefono (ver repo.ProveedorContactos).
+CREATE TABLE IF NOT EXISTS proveedor_contactos (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    proveedor_id    INTEGER NOT NULL REFERENCES proveedores(id) ON DELETE CASCADE,
+    nombre          TEXT    NOT NULL,
+    rol             TEXT,   -- Comercial / Administracion / ... (listas 'rol_contacto')
+    telefono        TEXT,
+    email           TEXT,
+    nota            TEXT,
+    predeterminado  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_provcont_proveedor ON proveedor_contactos(proveedor_id);
+
 CREATE TABLE IF NOT EXISTS reservas (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     file                  TEXT    NOT NULL UNIQUE,
@@ -81,6 +101,7 @@ CREATE TABLE IF NOT EXISTS reservas (
     fecha_vto_reserva     TEXT,
     fecha_entrega_voucher TEXT,
     voucher_recibido      TEXT,   -- del operador a la agencia; ver calculos.estado_reserva
+    enviado_contador      TEXT,   -- fecha en que se le mando el file al contador; NULL = no
     fecha_salida          TEXT,
     fecha_regreso         TEXT,
     transporte            TEXT,
@@ -201,6 +222,9 @@ CREATE TABLE IF NOT EXISTS adjuntos (
     cliente_id   INTEGER REFERENCES clientes(id) ON DELETE CASCADE,
     vendedor_id  INTEGER REFERENCES vendedores(id) ON DELETE CASCADE,
     movimiento_id INTEGER REFERENCES movimientos(id) ON DELETE CASCADE,
+    -- NULL = adjunto comun; 'voucher_operador' = el voucher que manda el
+    -- operador (ver repo.Reservas.adjuntar_voucher).
+    categoria    TEXT,
     titulo       TEXT    NOT NULL,
     ruta         TEXT    NOT NULL,
     agregado_en  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -211,6 +235,35 @@ CREATE TABLE IF NOT EXISTS adjuntos (
 -- completo. Se crean en db.py::_migrar(), despues del ALTER TABLE.
 CREATE INDEX IF NOT EXISTS ix_adj_reserva ON adjuntos(reserva_id);
 CREATE INDEX IF NOT EXISTS ix_adj_cliente ON adjuntos(cliente_id);
+
+-- Facturas: comprobantes que la agencia EMITE (al cliente) o RECIBE (del
+-- operador o de un gasto). Solo se REGISTRAN: se emiten por fuera de la app
+-- (la facturacion electronica contra ARCA esta pospuesta, ver PENDIENTES.md).
+-- Cuelgan de un file, de un movimiento de caja, o de los dos.
+-- movimiento_id es SET NULL: si se borra el movimiento y la factura tambien
+-- era del file, queda en el file; si no era de nadie mas, repo.Caja.eliminar
+-- la borra (ver Facturas.limpiar_huerfanas).
+CREATE TABLE IF NOT EXISTS facturas (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    sentido       TEXT    NOT NULL DEFAULT 'Emitida'
+                          CHECK (sentido IN ('Emitida','Recibida')),
+    tipo          TEXT    NOT NULL,           -- listas 'tipo_factura'
+    numero        TEXT,                       -- 0001-00001234, texto libre
+    fecha         TEXT    NOT NULL,
+    moneda        TEXT    NOT NULL DEFAULT 'PESOS',
+    monto         REAL    NOT NULL DEFAULT 0 CHECK (monto >= 0),
+    cae           TEXT,
+    cae_vto       TEXT,
+    contraparte   TEXT,                       -- cliente u operador, texto libre
+    ruta          TEXT,                       -- archivo (se guarda la ruta, como adjuntos)
+    nota          TEXT,
+    reserva_id    INTEGER REFERENCES reservas(id) ON DELETE CASCADE,
+    movimiento_id INTEGER REFERENCES movimientos(id) ON DELETE SET NULL,
+    creado_en     TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_fact_reserva    ON facturas(reserva_id);
+CREATE INDEX IF NOT EXISTS ix_fact_movimiento ON facturas(movimiento_id);
+CREATE INDEX IF NOT EXISTS ix_fact_fecha      ON facturas(fecha);
 
 -- Seguimiento comercial: llamadas, mails, visitas.
 CREATE TABLE IF NOT EXISTS seguimientos (
@@ -353,6 +406,10 @@ dev AS (
 pax AS (
     SELECT reserva_id, COUNT(*) cantidad FROM pasajeros GROUP BY reserva_id
 ),
+fac AS (
+    SELECT reserva_id, COUNT(*) cantidad FROM facturas
+    WHERE reserva_id IS NOT NULL GROUP BY reserva_id
+),
 base AS (
     SELECT
         r.*,
@@ -373,7 +430,8 @@ base AS (
         COALESCE(egr.total, 0)     AS pagado_proveedor,
         COALESCE(com_dev.total, 0) AS comision_recibida,
         COALESCE(dev.total, 0)     AS devuelto,
-        COALESCE(pax.cantidad, 0)  AS cant_pasajeros_cargados
+        COALESCE(pax.cantidad, 0)  AS cant_pasajeros_cargados,
+        COALESCE(fac.cantidad, 0)  AS cant_facturas
     FROM reservas r
     JOIN clientes    c ON c.id = r.cliente_id
     JOIN vendedores  v ON v.id = r.vendedor_id
@@ -387,6 +445,7 @@ base AS (
     LEFT JOIN com_dev     ON com_dev.reserva_id = r.id
     LEFT JOIN dev         ON dev.reserva_id = r.id
     LEFT JOIN pax         ON pax.reserva_id = r.id
+    LEFT JOIN fac         ON fac.reserva_id = r.id
 ),
 calc AS (
     SELECT base.*,
@@ -403,7 +462,8 @@ SELECT
     id, file, cliente_id, vendedor_id, proveedor_id, destino, moneda,
     tipo_viaje, importe_cliente, cant_pasajeros, cancelada, motivo_cancelacion,
     fecha_cotizacion, fecha_reserva, fecha_vto_sena, fecha_vto_reserva,
-    fecha_entrega_voucher, voucher_recibido, fecha_salida, fecha_regreso,
+    fecha_entrega_voucher, voucher_recibido, enviado_contador,
+    fecha_salida, fecha_regreso,
     transporte, hotel, regimen, excursiones, notas,
     comision_monto, comision_prov_pct, devolucion,
     cliente, cliente_dni, cliente_telefono, cliente_email,
@@ -411,7 +471,7 @@ SELECT
     pct_vendedor AS comision_pct,
     pct_proveedor,
     neto AS transfiere_neto,
-    cant_servicios, cant_pasajeros_cargados,
+    cant_servicios, cant_pasajeros_cargados, cant_facturas,
     cobrado_cliente, pagado_proveedor, comision_recibida, devuelto,
 
     comision_agencia,

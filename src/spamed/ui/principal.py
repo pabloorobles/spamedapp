@@ -376,8 +376,19 @@ class VentanaPrincipal(QMainWindow):
             from .web import VistaWeb
         except ImportError:
             return VistaTablero()
-        return VistaWeb("inicio/index.html", PuenteInicio(),
+        self.puente_inicio = PuenteInicio()
+        self.puente_inicio.ver_estado.connect(self.ver_reservas_por_estado)
+        return VistaWeb("inicio/index.html", self.puente_inicio,
                         tema=db.parametro("tema", "claro"))
+
+    def ver_reservas_por_estado(self, estado: str, moneda: str = "",
+                                desde: str = "", hasta: str = "") -> None:
+        """Desde Inicio: abre Reservas en la pestaña de ese estado, filtrada
+        por el mismo periodo y moneda, para que la cantidad coincida con la
+        del pipeline."""
+        indice = self.vistas.index(self.reservas)
+        self.ir_a(indice)
+        self.reservas.mostrar_estado(estado, moneda, desde, hasta)
 
     def _crear_caja(self) -> QWidget:
         """Caja: Etapa 2 de MIGRACION_WEB.md. Mismo criterio de fallback

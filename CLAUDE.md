@@ -170,6 +170,16 @@ Las monedas **nunca se consolidan**. Ningún total debe sumar PESOS + DOLAR.
    `AttributeError: 'sqlite3.Row' object has no attribute 'get'`, falta esa
    conversión en el llamador nuevo.
 
+9. **Caja (HTML) no cargaba `util.js`** y `caja.js` lo usa en la primera
+   línea: la pantalla quedaba en "Cargando…" para siempre. Las pruebas no lo
+   veían porque `test_interfaz.py` **no carga las páginas web** (no registra
+   el esquema `spamed://`): prueba los puentes de Python, no el JS. Toda
+   página nueva tiene que incluir `qwebchannel.js` + `comun/util.js` antes
+   de su propio `.js`. Resuelto en 1.2.0. Para verificar el JS de verdad hay
+   que levantar `VentanaPrincipal` con `web.registrar_esquema()` antes de la
+   `QApplication` y `web.instalar_manejador()` después, y revisar la consola
+   (en Linux como root: `QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox"`).
+
 ## Build y empaquetado
 
 - `build/spamed.spec` usa `collect_submodules("spamed")` para los
@@ -181,7 +191,7 @@ Las monedas **nunca se consolidan**. Ningún total debe sumar PESOS + DOLAR.
 - Después de compilar, verificar `Test-Path .\dist\SpamedTravel\_internal\spamed`
   → tiene que dar `False`. Si da `True`, algo volvió a materializar el
   paquete en disco.
-- Versión actual: **1.1.1**. Se define en tres lugares que hay que mantener
+- Versión actual: **1.2.0**. Se define en tres lugares que hay que mantener
   sincronizados: `src/spamed/core/config.py` (`APP_VERSION`),
   `build/version_info.txt`, `build/installer.iss` (`MiVersion`).
 - Datos del usuario en `%LOCALAPPDATA%\SpamedTravel\` — nunca dentro de la
@@ -193,12 +203,12 @@ Dos suites, las dos standalone (no requieren pytest), cada una contra su
 propia base temporal. Correr las dos después de cualquier cambio en `core/`;
 la de interfaz además después de tocar `ui/`.
 
-`tests/test_negocio.py` — **57 casos**. Base en `%TEMP%\spamed_pruebas`.
+`tests/test_negocio.py` — **122 verificaciones**. Base en `%TEMP%\spamed_pruebas`.
 Verifica: cadena de comisiones, transiciones de estado, servicios
 multi-proveedor, cuotas, duplicar reserva, cancelación con devolución, cierre
 contable, liquidaciones, gastos fijos, arqueo, validaciones de negocio.
 
-`tests/test_interfaz.py` — **62 casos**. Base en `%TEMP%\spamed_pruebas_ui`.
+`tests/test_interfaz.py` — **246 verificaciones**. Base en `%TEMP%\spamed_pruebas_ui`.
 Fuerza `QT_QPA_PLATFORM=offscreen` (Qt dibuja en memoria; sirve igual en
 Windows que en un CI sin monitor). Cubre humo de las 10 páginas y de todos
 los diálogos, y flujos completos: alta de file desde el diálogo → cobro desde
@@ -226,6 +236,33 @@ implementar.
 Pospuesto a propósito, con el detalle y el motivo en **`PENDIENTES.md`**:
 facturación electrónica ARCA/AFIP y purga automática de backups viejos.
 Mientras la app esté en demo, no se tocan.
+
+## Agregado en 1.2.0 (cómo está armado)
+
+- **Vencido gana sobre Confirmado.** Si venció `fecha_vto_reserva` y el
+  cliente todavía debe saldo, el file es Vencido aunque haya pagado la seña.
+  Un file que el cliente pagó entero nunca queda Vencido. Pedido explícito
+  del usuario (antes la alerta decía "Reserva vencida" y el estado
+  "Confirmado").
+- **Facturas** (`facturas`, `repo.Facturas`): solo se *registran* (tipo,
+  número, CAE, monto, archivo), emitidas o recibidas. No es la facturación
+  ARCA de `PENDIENTES.md`. Cuelgan de un file, de un movimiento o de los
+  dos; cargada desde caja hereda el file del movimiento. Se exportan por
+  rango a un `.zip` con índice en Excel desde Caja y gastos → Arqueos. El
+  archivo se guarda por ruta, igual que los adjuntos.
+- **Contactos del operador** (`proveedor_contactos`): personas con rol y
+  una predeterminada, que se copia sola a `proveedores.contacto/telefono`
+  para que todo lo que leía esos campos siga andando. No escribir esos dos
+  campos a mano si el operador tiene contactos.
+- **Enviado al contador**: `reservas.enviado_contador` (fecha, NULL = no).
+  **Voucher del operador**: adjunto con `adjuntos.categoria =
+  'voucher_operador'`; adjuntarlo marca `voucher_recibido`.
+- **Columnas configurables y orden**: en HTML, cualquier
+  `<table data-config="clave">` lo obtiene solo vía
+  `SpamedUtil.tablasConfigurables(canal.objects.preferencias)` (el objeto
+  `preferencias` se registra en todo `VistaWeb`). En Qt,
+  `Tabla.configurable(clave)` + `Tabla.boton_columnas()`. Se guarda en
+  `parametros` (`columnas.<clave>` / `columnas.qt.<clave>`).
 
 ## Decisión de diseño: los servicios no mandan sobre el importe
 

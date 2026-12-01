@@ -51,6 +51,8 @@
     var nombre = $("selReporte").value;
     if (!nombre) return;
     var columnas = reportesPorNombre[nombre] || [];
+    // Cada reporte tiene sus propias columnas: su propia configuracion.
+    $("tablaReporte").parentNode.setAttribute("data-config", "reportes." + nombre);
     pintarCabecera(columnas);
     puente.datos(nombre, function (json) {
       var r = JSON.parse(json);
@@ -83,6 +85,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
     cargarMetadatos();
 
     $("selReporte").addEventListener("change", refrescar);

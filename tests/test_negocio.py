@@ -36,6 +36,69 @@ def seccion(titulo: str) -> None:
     print(f"\n{titulo}")
 
 
+def _probar_migracion_120() -> None:
+    """Las pruebas crean la base de cero y no ven errores de migracion (ver
+    CLAUDE.md). Aca se arma una base con el esquema actual, se la "baja" a
+    1.1.1 (sin las tablas ni columnas de 1.2.0, con un operador que tenia
+    contacto y telefono cargados) y se reconecta para que migre."""
+    import sqlite3
+    viejo = TMP / "base_111"
+    shutil.rmtree(viejo, ignore_errors=True)
+    viejo.mkdir(parents=True)
+    db.cerrar()
+    os.environ["SPAMED_DATA_DIR"] = str(viejo)
+    db.conectar()
+    db.cerrar()
+    con = sqlite3.connect(str(viejo / "spamed.db"))
+    con.executescript("""
+        DROP VIEW v_reservas_saldos;
+        DROP TABLE facturas;
+        DROP TABLE proveedor_contactos;
+        ALTER TABLE reservas DROP COLUMN enviado_contador;
+        ALTER TABLE adjuntos DROP COLUMN categoria;
+        ALTER TABLE proveedores DROP COLUMN razon_social;
+        ALTER TABLE proveedores DROP COLUMN cuit;
+        INSERT INTO proveedores (nombre, contacto, telefono)
+            VALUES ('Viejo SA', 'Marta', '4444');
+        INSERT INTO proveedores (nombre) VALUES ('Sin contacto');
+        INSERT INTO clientes (dni, nombre, apellido) VALUES ('9', 'C', 'D');
+        INSERT INTO vendedores (dni, nombre, apellido) VALUES ('8', 'V', 'W');
+        INSERT INTO reservas (file, cliente_id, vendedor_id, proveedor_id,
+                              importe_cliente) VALUES ('R1', 1, 1, 1, 100);
+    """)
+    con.commit()
+    con.close()
+    try:
+        db.conectar()
+        cols_r = {f["name"] for f in db.query("PRAGMA table_info(reservas)")}
+        cols_p = {f["name"] for f in db.query("PRAGMA table_info(proveedores)")}
+        cols_a = {f["name"] for f in db.query("PRAGMA table_info(adjuntos)")}
+        check("enviado_contador" in cols_r and {"cuit", "razon_social"} <= cols_p
+              and "categoria" in cols_a,
+              "la migración agrega las columnas nuevas")
+        r = repo.Reservas.obtener(1)
+        check(r is not None and r["cant_facturas"] == 0
+              and r["enviado_contador"] is None,
+              "la vista recreada funciona sobre la base migrada")
+        cs = repo.ProveedorContactos.listar(1)
+        check(len(cs) == 1 and cs[0]["nombre"] == "Marta"
+              and cs[0]["telefono"] == "4444" and cs[0]["predeterminado"] == 1,
+              "el contacto viejo del operador pasa a ser su predeterminado")
+        check(repo.ProveedorContactos.listar(2) == [],
+              "un operador sin contacto no recibe uno inventado")
+        db.cerrar()
+        db.conectar()
+        check(len(repo.ProveedorContactos.listar(1)) == 1,
+              "volver a arrancar no duplica el contacto")
+        repo.Facturas.guardar({"sentido": "Recibida", "tipo": "Factura A",
+                               "monto": 10, "reserva_id": 1})
+        check(repo.Reservas.obtener(1)["cant_facturas"] == 1,
+              "se pueden cargar facturas en la base migrada")
+    finally:
+        db.cerrar()
+        os.environ["SPAMED_DATA_DIR"] = str(TMP)
+
+
 def main() -> int:
     db.conectar()
     hoy = date.today()
@@ -130,6 +193,24 @@ def main() -> int:
     ) == "Vencido",
         "vencido gana sobre Reservado: haber dicho que si no protege del "
         "vencimiento si no hay plata")
+    check(calculos.estado_reserva(
+        {"importe_cliente": 100, "cobrado_cliente": 30, "saldo_cliente": 70,
+         "saldo_proveedor": 100, "cancelada": 0,
+         "fecha_vto_reserva": (hoy - timedelta(days=1)).isoformat()}
+    ) == "Vencido",
+        "vencido gana sobre Confirmado: con la sena paga y saldo pendiente, "
+        "el plazo vencido manda")
+    check(calculos.estado_reserva(
+        {"importe_cliente": 100, "cobrado_cliente": 100, "saldo_cliente": 0,
+         "saldo_proveedor": 100, "cancelada": 0,
+         "fecha_vto_reserva": (hoy - timedelta(days=1)).isoformat()}
+    ) == "Confirmado",
+        "un file que el cliente pago entero nunca queda Vencido")
+    check(calculos.estado_reserva(
+        {"importe_cliente": 100, "cobrado_cliente": 30, "saldo_cliente": 70,
+         "saldo_proveedor": 100, "cancelada": 0,
+         "fecha_vto_reserva": (hoy + timedelta(days=3)).isoformat()}
+    ) == "Confirmado", "con la sena paga y el plazo vigente -> Confirmado")
     check(calculos.estado_reserva({**base, "cancelada": 1}) == "Cancelado",
           "cancelada gana sobre todo lo demas")
 
@@ -418,9 +499,144 @@ def main() -> int:
         del sys._MEIPASS         # type: ignore[attr-defined]
     check(not _cfg.es_congelado(), "vuelve a modo desarrollo al restaurar sys")
 
+    seccion("Facturas (1.2.0)")
+    rid_f = repo.Reservas.guardar(
+        {"file": "R7001", "cliente_id": cid, "vendedor_id": vid,
+         "proveedor_id": pid, "moneda": "PESOS", "importe_cliente": 1000,
+         "fecha_reserva": hoy.isoformat()})
+    mid_f = repo.Caja.guardar(
+        {"tipo": "INGRESO", "fecha": hoy.isoformat(), "concepto": "Pago Cliente",
+         "monto": 500, "reserva_id": rid_f, "moneda": "PESOS",
+         "medio_pago": "Efectivo"})
+    archivo = TMP / "factura_prueba.pdf"
+    archivo.write_bytes(b"%PDF-1.4 prueba")
+    fid = repo.Facturas.guardar(
+        {"sentido": "Emitida", "tipo": "Factura B", "numero": "0001-00000001",
+         "fecha": hoy.isoformat(), "monto": 500, "cae": "12345678901234",
+         "movimiento_id": mid_f, "ruta": str(archivo)})
+    fac = repo.Facturas.obtener(fid)
+    check(fac["reserva_id"] == rid_f and fac["moneda"] == "PESOS",
+          "la factura cargada desde caja hereda el file y la moneda del movimiento")
+    check(repo.Reservas.obtener(rid_f)["cant_facturas"] == 1,
+          "la vista cuenta las facturas del file")
+    repo.Facturas.guardar(
+        {"sentido": "Recibida", "tipo": "Factura A", "fecha": hoy.isoformat(),
+         "monto": 800, "reserva_id": rid_f, "contraparte": "Amichi"})
+    for nombre, datos in (
+        ("CAE de largo incorrecto", {"cae": "123"}),
+        ("monto cero", {"monto": 0}),
+        ("sin file ni movimiento", {"reserva_id": None, "movimiento_id": None}),
+        ("sentido invalido", {"sentido": "Otra"}),
+        ("moneda distinta a la del file", {"moneda": "DOLAR"}),
+    ):
+        try:
+            repo.Facturas.guardar({"sentido": "Emitida", "tipo": "Factura B",
+                                   "monto": 10, "reserva_id": rid_f, **datos})
+            check(False, f"factura: rechaza {nombre}")
+        except repo.ErrorNegocio:
+            check(True, f"factura: rechaza {nombre}")
+
+    res = repo.Facturas.exportar_zip(hoy.isoformat(), hoy.isoformat(),
+                                     TMP / "facturas.zip")
+    import zipfile
+    with zipfile.ZipFile(res["ruta"]) as z:
+        nombres = z.namelist()
+    check(res["cantidad"] == 2 and "indice.xlsx" in nombres
+          and any(n.endswith(".pdf") for n in nombres),
+          "el zip del rango trae el archivo de la factura y el indice")
+    try:
+        repo.Facturas.exportar_zip("2000-01-01", "2000-01-31", TMP / "vacio.zip")
+        check(False, "exportar un rango sin facturas avisa")
+    except repo.ErrorNegocio:
+        check(True, "exportar un rango sin facturas avisa")
+
+    repo.Caja.eliminar(mid_f)
+    check(repo.Facturas.obtener(fid) is not None
+          and repo.Facturas.obtener(fid)["movimiento_id"] is None,
+          "borrar el movimiento deja la factura en el file")
+    mid_suelto = repo.Caja.guardar(
+        {"tipo": "EGRESO", "fecha": hoy.isoformat(), "concepto": "Luz",
+         "monto": 100, "moneda": "PESOS"})
+    fid_suelta = repo.Facturas.guardar(
+        {"sentido": "Recibida", "tipo": "Factura C", "monto": 100,
+         "movimiento_id": mid_suelto})
+    repo.Caja.eliminar(mid_suelto)
+    check(repo.Facturas.obtener(fid_suelta) is None,
+          "borrar un movimiento sin file borra su factura (no queda huerfana)")
+
+    seccion("Enviado al contador y voucher del operador (1.2.0)")
+    repo.Reservas.marcar_enviado_contador(rid_f)
+    check(repo.Reservas.obtener(rid_f)["enviado_contador"] == hoy.isoformat(),
+          "marca la fecha de envio al contador")
+    check(any(r["id"] == rid_f for r in repo.Reservas.listar(contador="si"))
+          and not any(r["id"] == rid_f for r in repo.Reservas.listar(contador="no")),
+          "el filtro por envio al contador separa los files")
+    repo.Reservas.guardar({**dict(repo.Reservas.crudo(rid_f)), "notas": "x"})
+    check(repo.Reservas.obtener(rid_f)["enviado_contador"] == hoy.isoformat(),
+          "guardar el file desde el dialogo no borra la marca del contador")
+    repo.Reservas.marcar_enviado_contador(rid_f, enviado=False)
+    check(repo.Reservas.obtener(rid_f)["enviado_contador"] is None,
+          "se puede desmarcar")
+    nuevo_dup = repo.Reservas.duplicar(rid_f)
+    check(repo.Reservas.crudo(nuevo_dup)["voucher_recibido"] is None,
+          "duplicar no copia el voucher recibido")
+    check(not repo.Reservas.obtener(rid_f)["voucher_recibido"],
+          "el voucher todavia no llego")
+    repo.Reservas.adjuntar_voucher(rid_f, str(archivo))
+    check(repo.Reservas.obtener(rid_f)["voucher_recibido"] == hoy.isoformat(),
+          "adjuntar el voucher del operador lo marca como recibido")
+    check(len(repo.Reservas.vouchers_operador(rid_f)) == 1,
+          "el voucher queda como adjunto con su categoria")
+
+    seccion("Operadores: CUIT, contactos y promedio (1.2.0)")
+    check(calculos.cuit_valido("20-12345678-6"), "valida un CUIT correcto")
+    check(not calculos.cuit_valido("20-12345678-5"),
+          "rechaza un CUIT con verificador incorrecto")
+    repo.Proveedores.guardar({**dict(repo.Proveedores.obtener(pid)),
+                              "cuit": "20123456786", "razon_social": "Amichi SA"})
+    check(repo.Proveedores.obtener(pid)["cuit"] == "20-12345678-6",
+          "guarda el CUIT con guiones")
+    try:
+        repo.Proveedores.guardar({**dict(repo.Proveedores.obtener(pid)),
+                                  "cuit": "123"})
+        check(False, "rechaza un CUIT invalido")
+    except repo.ErrorNegocio:
+        check(True, "rechaza un CUIT invalido")
+    c1 = repo.ProveedorContactos.guardar(
+        {"proveedor_id": pid, "nombre": "Ana", "rol": "Comercial",
+         "telefono": "111"})
+    check(repo.ProveedorContactos.listar(pid)[0]["predeterminado"] == 1
+          and repo.Proveedores.obtener(pid)["contacto"] == "Ana",
+          "el primer contacto queda predeterminado y se copia a la ficha")
+    c2 = repo.ProveedorContactos.guardar(
+        {"proveedor_id": pid, "nombre": "Beto", "rol": "Comercial",
+         "telefono": "222", "predeterminado": 1})
+    pred = [c for c in repo.ProveedorContactos.listar(pid) if c["predeterminado"]]
+    check(len(pred) == 1 and pred[0]["id"] == c2
+          and repo.Proveedores.obtener(pid)["telefono"] == "222",
+          "uno solo predeterminado: el nuevo desplaza al anterior")
+    repo.ProveedorContactos.eliminar(c2)
+    check(repo.Proveedores.obtener(pid)["contacto"] == "Ana"
+          and repo.ProveedorContactos.listar(pid)[0]["id"] == c1,
+          "al borrar el predeterminado, otro toma su lugar")
+    prov = [p for p in repo.Proveedores.listar() if p["id"] == pid][0]
+    activos = [r for r in repo.Reservas.listar()
+               if r["proveedor_id"] == pid and not r["cancelada"]
+               and r["moneda"] == "PESOS"]
+    esperado = round(sum(r["importe_cliente"] for r in activos) / len(activos), 2)
+    check(abs(prov["promedio"]["PESOS"] - esperado) < 0.01,
+          "promedio de los files por moneda, sin cancelados")
+    check("DOLAR" not in prov["promedio"] or prov["promedio"]["DOLAR"] > 0,
+          "el promedio nunca mezcla monedas")
+    check(any(p["id"] == pid for p in repo.Proveedores.listar(texto="Ana")),
+          "la busqueda encuentra al operador por el nombre de un contacto")
+
     seccion("Backup")
     ruta = db.backup()
     check(ruta.exists() and ruta.stat().st_size > 0, "genera archivo de backup")
+
+    seccion("Migración 1.2.0 sobre una base vieja (1.1.1)")
+    _probar_migracion_120()
 
     print("\n" + "=" * 58)
     if fallos:

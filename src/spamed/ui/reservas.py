@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (
 from ..core import calculos, db, repo
 from .comunes import (
     COLOR_ESTADO, BarraBusqueda, ComboConAlta, ComboLista, ComboTexto,
-    FechaEdit, FlowLayout, MontoEdit, Tabla, aviso, boton, color, confirmar,
-    error,
+    FechaEdit, FlowLayout, MontoEdit, Tabla, abrir_archivo, aviso, boton,
+    color, confirmar, error,
 )
 from .navegacion import Cabecera
 
@@ -47,7 +47,8 @@ def alta_proveedor(padre) -> int | None:
 class DialogoReserva(QDialog):
     """Alta y edicion de un file, con resumen economico en vivo."""
 
-    def __init__(self, reserva_id: int | None = None, parent: QWidget | None = None):
+    def __init__(self, reserva_id: int | None = None, parent: QWidget | None = None,
+                 solapa: str = ""):
         super().__init__(parent)
         self.reserva_id = reserva_id
         self._cargando = True
@@ -62,7 +63,9 @@ class DialogoReserva(QDialog):
         tabs.addTab(self._tab_pasajeros(), "Pasajeros")
         tabs.addTab(self._tab_cuotas(), "Plan de pagos")
         tabs.addTab(self._tab_movimientos(), "Movimientos")
+        tabs.addTab(self._tab_facturas(), "Facturas")
         tabs.addTab(self._tab_adjuntos(), "Adjuntos")
+        self.tabs = tabs
         lay.addWidget(tabs)
         lay.addWidget(self._panel_resumen())
 
@@ -81,6 +84,9 @@ class DialogoReserva(QDialog):
         else:
             self.file.setText(repo.Reservas.sugerir_file())
             self.f_cotizacion.hoy()
+        for i in range(tabs.count()):
+            if solapa and tabs.tabText(i) == solapa:
+                tabs.setCurrentIndex(i)
         self._cargando = False
         self._totales_servicios()
         self._recalcular()
@@ -148,6 +154,18 @@ class DialogoReserva(QDialog):
         der.addRow("Vto. seña", self.f_vto_sena)
         der.addRow("Vto. reserva", self.f_vto_reserva)
         der.addRow("Entrega de voucher", self.f_voucher)
+        # Voucher que manda el OPERADOR a la agencia (distinto del de arriba,
+        # que es la entrega al cliente). Adjuntarlo lo marca como recibido.
+        self.f_voucher_op = FechaEdit()
+        fila_vop = QHBoxLayout()
+        fila_vop.setContentsMargins(0, 0, 0, 0)
+        fila_vop.addWidget(self.f_voucher_op, 1)
+        fila_vop.addWidget(boton("Adjuntar…", self._adjuntar_voucher, suave=True))
+        der.addRow("Voucher del operador", fila_vop)
+        self.f_contador = FechaEdit()
+        self.f_contador.setToolTip(
+            "Fecha en que se le mandó el file al contador. Vacío = no se mandó.")
+        der.addRow("Enviado al contador", self.f_contador)
 
         self.comision_prov = QDoubleSpinBox()
         self.comision_prov.setRange(-1, 100)
@@ -317,6 +335,22 @@ class DialogoReserva(QDialog):
         self.tabla_cuotas.doubleClicked.connect(lambda _: self._cuota_editar())
         return w
 
+    def _tab_facturas(self) -> QWidget:
+        w, self.tabla_fact = self._sub_tabla(
+            [("fecha", "Fecha"), ("sentido", "Emitida/Recibida"),
+             ("tipo", "Tipo"), ("numero", "Número"),
+             ("contraparte", "Cliente/Operador"), ("monto", "Monto"),
+             ("cae", "CAE"), ("cae_vto", "Vto. CAE"), ("archivo", "Archivo")],
+            self._fact_nueva, self._fact_editar, self._fact_borrar,
+            "Facturas del file: las que se le emiten al cliente y las que "
+            "manda el operador. Se registran acá (la emisión es por fuera de "
+            "la app). Las que se cargan desde Caja sobre un cobro o pago de "
+            "este file también aparecen acá.")
+        self.tabla_fact.doubleClicked.connect(lambda _: self._fact_editar())
+        barra = w.layout().itemAt(w.layout().count() - 1).layout()
+        barra.insertWidget(3, boton("Abrir archivo", self._fact_abrir, suave=True))
+        return w
+
     def _tab_adjuntos(self) -> QWidget:
         w, self.tabla_adj = self._sub_tabla(
             [("titulo", "Archivo"), ("ruta", "Ubicación"),
@@ -396,6 +430,8 @@ class DialogoReserva(QDialog):
         self.f_vto_sena.set_valor(d["fecha_vto_sena"])
         self.f_vto_reserva.set_valor(d["fecha_vto_reserva"])
         self.f_voucher.set_valor(d["fecha_entrega_voucher"])
+        self.f_voucher_op.set_valor(d.get("voucher_recibido"))
+        self.f_contador.set_valor(d.get("enviado_contador"))
         bruto = repo.Reservas.crudo(id_)
         self.comision_pct.setValue(
             float(bruto["comision_pct"]) if bruto and bruto["comision_pct"]
@@ -564,6 +600,14 @@ class DialogoReserva(QDialog):
                                   else calculos.money(x.get(k), mon)
                                   if k == "importe" else x.get(k)))
         self.tabla_adj.cargar(repo.Adjuntos.listar(self.reserva_id))
+        facturas = repo.Facturas.listar(reserva_id=self.reserva_id)
+        for x in facturas:
+            x["archivo"] = Path(x["ruta"]).name if x.get("ruta") else ""
+        self.tabla_fact.cargar(
+            facturas,
+            formato=lambda x, k: (f(x.get(k)) if k in ("fecha", "cae_vto")
+                                  else calculos.money(x.get(k), x.get("moneda", ""))
+                                  if k == "monto" else x.get(k)))
         self._totales_servicios()
         self._datos = repo.Reservas.obtener(self.reserva_id)
         self._recalcular()
@@ -650,23 +694,59 @@ class DialogoReserva(QDialog):
             self._refrescar_subtablas()
 
     def _adj_abrir(self) -> None:
-        import os
-        import subprocess
         f = self.tabla_adj.fila_actual()
         if not f:
             aviso(self, "Seleccioná un archivo.")
             return
-        ruta = f["ruta"]
-        if not Path(ruta).exists():
-            error(self, f"El archivo ya no está en:\n{ruta}")
+        abrir_archivo(self, f["ruta"])
+
+    # voucher del operador
+    def _adjuntar_voucher(self) -> None:
+        if not self._exigir_guardado():
+            return
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Elegí el voucher que mandó el operador")
+        if not ruta:
             return
         try:
-            if os.name == "nt":
-                os.startfile(ruta)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", ruta])
-        except Exception as e:  # noqa: BLE001
-            error(self, f"No se pudo abrir:\n{e}")
+            repo.Reservas.adjuntar_voucher(self.reserva_id, ruta)
+        except repo.ErrorNegocio as e:
+            error(self, str(e))
+            return
+        if self.f_voucher_op.esta_vacio():
+            self.f_voucher_op.set_valor(
+                repo.Reservas.crudo(self.reserva_id)["voucher_recibido"])
+        self._refrescar_subtablas()
+        aviso(self, "Voucher adjuntado. Lo ves en la solapa Adjuntos.")
+
+    # facturas
+    def _fact_nueva(self) -> None:
+        if self._exigir_guardado() and DialogoFactura(
+                {"reserva_id": self.reserva_id,
+                 "moneda": self.moneda.valor()}, self).exec():
+            self._refrescar_subtablas()
+
+    def _fact_editar(self) -> None:
+        f = self.tabla_fact.fila_actual()
+        if not f:
+            aviso(self, "Seleccioná una factura.")
+            return
+        if DialogoFactura(f, self).exec():
+            self._refrescar_subtablas()
+
+    def _fact_borrar(self) -> None:
+        f = self.tabla_fact.fila_actual()
+        if f and confirmar(self, "¿Quitar la factura seleccionada? El archivo "
+                                 "no se borra."):
+            repo.Facturas.eliminar(int(f["id"]))
+            self._refrescar_subtablas()
+
+    def _fact_abrir(self) -> None:
+        f = self.tabla_fact.fila_actual()
+        if not f:
+            aviso(self, "Seleccioná una factura.")
+            return
+        abrir_archivo(self, f.get("ruta"))
 
     def _adj_borrar(self) -> None:
         f = self.tabla_adj.fila_actual()
@@ -693,6 +773,8 @@ class DialogoReserva(QDialog):
             "fecha_vto_sena": self.f_vto_sena.valor(),
             "fecha_vto_reserva": self.f_vto_reserva.valor(),
             "fecha_entrega_voucher": self.f_voucher.valor(),
+            "voucher_recibido": self.f_voucher_op.valor(),
+            "enviado_contador": self.f_contador.valor(),
             "fecha_salida": self.f_salida.valor(),
             "fecha_regreso": self.f_regreso.valor(),
             "transporte": self.transporte.valor(),
@@ -745,6 +827,94 @@ class _DialogoChico(QDialog):
 
     def guardar(self) -> None:
         raise NotImplementedError
+
+
+class DialogoFactura(_DialogoChico):
+    """Alta/edicion de una factura de un file. datos trae reserva_id (y
+    moneda) para una nueva, o la fila completa para editar."""
+
+    def __init__(self, datos: dict[str, Any], parent=None):
+        super().__init__("Factura", parent)
+        self.datos = dict(datos)
+        self.id_ = int(datos["id"]) if datos.get("id") else None
+
+        self.sentido = QComboBox()
+        self.sentido.addItem("Emitida (al cliente)", "Emitida")
+        self.sentido.addItem("Recibida (del operador)", "Recibida")
+        self.tipo = ComboLista("tipo_factura", vacio=False)
+        self.numero = QLineEdit()
+        self.numero.setPlaceholderText("0001-00001234")
+        self.fecha = FechaEdit(opcional=False)
+        self.monto = MontoEdit()
+        self.cae = QLineEdit()
+        self.cae.setMaxLength(20)
+        self.cae.setPlaceholderText("14 dígitos")
+        self.cae_vto = FechaEdit()
+        self.contraparte = QLineEdit()
+        self.contraparte.setPlaceholderText("Cliente u operador")
+        self.ruta = QLineEdit()
+        self.ruta.setReadOnly(True)
+        fila_ruta = QHBoxLayout()
+        fila_ruta.setContentsMargins(0, 0, 0, 0)
+        fila_ruta.addWidget(self.ruta, 1)
+        fila_ruta.addWidget(boton("Elegir…", self._elegir, suave=True))
+        fila_ruta.addWidget(boton("Quitar", lambda: self.ruta.clear(), suave=True))
+        self.nota = QLineEdit()
+
+        self.form.addRow("Emitida / recibida *", self.sentido)
+        self.form.addRow("Tipo *", self.tipo)
+        self.form.addRow("Número", self.numero)
+        self.form.addRow("Fecha *", self.fecha)
+        self.form.addRow(f"Monto ({datos.get('moneda') or 'PESOS'}) *", self.monto)
+        self.form.addRow("CAE", self.cae)
+        self.form.addRow("Vto. CAE", self.cae_vto)
+        self.form.addRow("Cliente / operador", self.contraparte)
+        self.form.addRow("Archivo", fila_ruta)
+        self.form.addRow("Nota", self.nota)
+
+        if self.id_:
+            self.sentido.setCurrentIndex(
+                max(self.sentido.findData(datos.get("sentido")), 0))
+            self.tipo.set_valor(datos.get("tipo"))
+            self.numero.setText(datos.get("numero") or "")
+            self.fecha.set_valor(datos.get("fecha"))
+            self.monto.setValue(float(datos.get("monto") or 0))
+            self.cae.setText(datos.get("cae") or "")
+            self.cae_vto.set_valor(datos.get("cae_vto"))
+            self.contraparte.setText(datos.get("contraparte") or "")
+            self.ruta.setText(datos.get("ruta") or "")
+            self.nota.setText(datos.get("nota") or "")
+        else:
+            self.fecha.hoy()
+
+    def _elegir(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Elegí el archivo de la factura", "",
+            "Facturas (*.pdf *.jpg *.jpeg *.png);;Todos los archivos (*)")
+        if ruta:
+            self.ruta.setText(ruta)
+
+    def guardar(self) -> None:
+        try:
+            repo.Facturas.guardar({
+                "id": self.id_,
+                "reserva_id": self.datos.get("reserva_id"),
+                "movimiento_id": self.datos.get("movimiento_id"),
+                "moneda": self.datos.get("moneda") or None,
+                "sentido": self.sentido.currentData(),
+                "tipo": self.tipo.valor(),
+                "numero": self.numero.text(),
+                "fecha": self.fecha.valor(),
+                "monto": self.monto.value(),
+                "cae": self.cae.text(),
+                "cae_vto": self.cae_vto.valor(),
+                "contraparte": self.contraparte.text(),
+                "ruta": self.ruta.text() or None,
+                "nota": self.nota.text(),
+            })
+            self.accept()
+        except repo.ErrorNegocio as e:
+            error(self, str(e))
 
 
 class DialogoServicio(_DialogoChico):
@@ -1103,7 +1273,8 @@ AYUDA_ESTADO: dict[str, str] = {
                "voucher del operador.",
     "En Viaje": "El pasajero está de viaje ahora mismo.",
     "Finalizado": "El viaje ya terminó.",
-    "Vencido": "Venció el plazo de reserva y no se llegó a pagar la seña.",
+    "Vencido": "Venció el plazo de reserva y el cliente todavía debe saldo "
+               "(haya pagado la seña o no).",
     "Cancelado": "Files cancelados, con el motivo de la cancelación.",
 }
 
@@ -1151,6 +1322,13 @@ class _PanelFiles(QWidget):
             self.cmb_moneda.addItem(m, m)
         self.cmb_moneda.currentIndexChanged.connect(lambda _: self.refrescar())
         filtros.addWidget(self.cmb_moneda)
+
+        self.cmb_contador = QComboBox()
+        self.cmb_contador.addItem("Contador: todos", "")
+        self.cmb_contador.addItem("Enviados al contador", "si")
+        self.cmb_contador.addItem("Sin enviar al contador", "no")
+        self.cmb_contador.currentIndexChanged.connect(lambda _: self.refrescar())
+        filtros.addWidget(self.cmb_contador)
         lay.addLayout(filtros)
 
         rango = QHBoxLayout()
@@ -1186,9 +1364,16 @@ class _PanelFiles(QWidget):
         self.acciones.addWidget(boton("Voucher", self.voucher, suave=True))
         self.acciones.addWidget(boton("Cancelar file", self.cancelar, suave=True))
         self.acciones.addWidget(boton("Eliminar", self.eliminar, suave=True))
+        self.acciones.addWidget(boton("Facturas", self.facturas, suave=True))
+        self.acciones.addWidget(boton(
+            "Enviado al contador", self._marcar_contador, suave=True))
         self.acciones.addWidget(boton(
             "Exportar", lambda: self.tabla.exportar(self, "Reservas"),
             suave=True))
+        if estado_fijo in ("Confirmado", "Emitido"):
+            self.acciones.addWidget(boton(
+                "Adjuntar voucher operador", self._adjuntar_voucher,
+                acento=estado_fijo == "Emitido"))
         if estado_fijo == "Reservado":
             self.acciones.addWidget(boton(
                 "Marcar OK del cliente", self._marcar_ok, acento=True))
@@ -1205,18 +1390,42 @@ class _PanelFiles(QWidget):
         lay.addLayout(self.acciones)
 
         self.COLUMNAS = list(VistaReservas.COLUMNAS)
-        if estado_fijo == "Emitido":
-            self.COLUMNAS.append(("voucher_recibido", "Voucher operador"))
-        elif estado_fijo == "Cancelado":
+        if estado_fijo == "Cancelado":
             self.COLUMNAS.append(("motivo_cancelacion", "Motivo"))
 
         self.tabla = Tabla(self.COLUMNAS)
         self.tabla.doubleClicked.connect(lambda _: self.editar())
+        # Cada pestaña recuerda sus columnas y su orden por separado.
+        self.tabla.configurable("reservas." + (estado_fijo or "Todos"))
+        self.acciones.addWidget(self.tabla.boton_columnas())
         lay.addWidget(self.tabla)
 
         self.lbl_totales = QLabel()
         self.lbl_totales.setObjectName("totales")
         lay.addWidget(self.lbl_totales)
+
+    def filtrar(self, moneda: str = "", desde: str = "", hasta: str = "") -> None:
+        """Fija filtros desde afuera (Inicio) y refresca una sola vez."""
+        widgets = (self.cmb_moneda, self.cmb_campo, self.desde, self.hasta,
+                   self.cmb_contador)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.cmb_moneda.setCurrentIndex(max(self.cmb_moneda.findData(moneda), 0))
+            self.cmb_campo.setCurrentIndex(max(self.cmb_campo.findData("reserva"), 0))
+            self.cmb_contador.setCurrentIndex(0)
+            if desde:
+                self.desde.set_valor(desde)
+            else:
+                self.desde.limpiar()
+            if hasta:
+                self.hasta.set_valor(hasta)
+            else:
+                self.hasta.limpiar()
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self.refrescar()
 
     # ------------------------------------------------------------ datos
     def refrescar(self) -> None:
@@ -1228,6 +1437,7 @@ class _PanelFiles(QWidget):
             moneda=self.cmb_moneda.currentData() or "",
             desde=self.desde.valor(), hasta=self.hasta.valor(),
             campo_fecha=self.cmb_campo.currentData() or "reserva",
+            contador=self.cmb_contador.currentData() or "",
         )
         for f in filas:
             f["aviso"] = " · ".join(f["alertas"])
@@ -1240,7 +1450,8 @@ class _PanelFiles(QWidget):
                  "costo_proveedor", "saldo_proveedor", "comision_agencia",
                  "ganancia_bruta", "comision_vendedor", "margen_neto"):
             return calculos.money(f.get(k), f.get("moneda", ""))
-        if k in ("fecha_vto_reserva", "fecha_salida", "voucher_recibido"):
+        if k in ("fecha_vto_reserva", "fecha_salida", "voucher_recibido",
+                 "enviado_contador"):
             return calculos.dd_mm_yyyy(f.get(k))
         return f.get(k)
 
@@ -1431,6 +1642,54 @@ class _PanelFiles(QWidget):
         self.refrescar()
         self.cambio_datos.emit()
 
+    def facturas(self) -> None:
+        f = self.tabla.fila_actual()
+        if not f:
+            aviso(self, "Seleccioná un file.")
+            return
+        if DialogoReserva(int(f["id"]), self, solapa="Facturas").exec():
+            pass
+        self.refrescar()
+        self.cambio_datos.emit()
+
+    def _marcar_contador(self) -> None:
+        f = self.tabla.fila_actual()
+        if not f:
+            aviso(self, "Seleccioná un file.")
+            return
+        if f.get("enviado_contador"):
+            if not confirmar(
+                self, f"El file {f['file']} figura enviado al contador el "
+                      f"{calculos.dd_mm_yyyy(f['enviado_contador'])}.\n\n"
+                      "¿Quitar la marca?"):
+                return
+            repo.Reservas.marcar_enviado_contador(int(f["id"]), enviado=False)
+        else:
+            if not confirmar(
+                self, f"¿Marcar el file {f['file']} como enviado al contador "
+                      "con fecha de hoy?"):
+                return
+            repo.Reservas.marcar_enviado_contador(int(f["id"]))
+        self.refrescar()
+        self.cambio_datos.emit()
+
+    def _adjuntar_voucher(self) -> None:
+        f = self.tabla.fila_actual()
+        if not f:
+            aviso(self, "Seleccioná un file.")
+            return
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, f"Voucher del operador para el file {f['file']}")
+        if not ruta:
+            return
+        try:
+            repo.Reservas.adjuntar_voucher(int(f["id"]), ruta)
+        except repo.ErrorNegocio as e:
+            error(self, str(e))
+            return
+        self.refrescar()
+        self.cambio_datos.emit()
+
     def _exportar_vencidos(self) -> None:
         from ..core import documentos
         filas = sorted(self.tabla.datos(), key=lambda f: f.get("cliente") or "")
@@ -1479,6 +1738,8 @@ class VistaReservas(QWidget):
         ("comision_vendedor", "Comisión vendedor"),
         ("margen_neto", "Ganancia neta"),
         ("fecha_vto_reserva", "Vto. reserva"), ("fecha_salida", "Salida"),
+        ("voucher_recibido", "Voucher operador"),
+        ("enviado_contador", "Contador"), ("cant_facturas", "Facturas"),
         ("aviso", "Alertas"),
     ]
 
@@ -1505,6 +1766,14 @@ class VistaReservas(QWidget):
 
         for panel in (self.panel_todos, *self.paneles_estado.values()):
             panel.cambio_datos.connect(self._on_cambio)
+
+    def mostrar_estado(self, estado: str, moneda: str = "", desde: str = "",
+                       hasta: str = "") -> None:
+        """Abre la pestaña del estado con el filtro de fechas por fecha de
+        reserva (el mismo campo que usa Inicio) y la moneda indicada."""
+        panel = self.paneles_estado.get(estado, self.panel_todos)
+        self.tabs.setCurrentWidget(panel)
+        panel.filtrar(moneda, desde, hasta)
 
     def _on_cambio(self) -> None:
         # Un file puede cambiar de estado con la accion de cualquier

@@ -2,3 +2,11 @@
 
 .monto-ingreso { color: var(--ok); font-weight: 600; }
 .monto-egreso { color: var(--error); font-weight: 600; }
+
+/* Modal de facturas: nombre del archivo elegido + botones. */
+.fila-archivo { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.fila-archivo__nombre {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--texto-suave); font-size: 13px;
+}
+.fila-archivo .btn { padding: 7px 14px; }

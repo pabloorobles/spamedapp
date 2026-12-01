@@ -761,6 +761,10 @@ class DialogoProveedor(DialogoBase):
         self.id_ = int(datos["id"]) if datos else None
 
         self.nombre = QLineEdit()
+        self.razon_social = QLineEdit()
+        self.cuit = QLineEdit()
+        self.cuit.setPlaceholderText("20-12345678-6")
+        self.cuit.setMaxLength(13)
         self.tipo = ComboLista("tipo_proveedor")
         self.moneda = ComboLista("moneda", vacio=False)
         self.comision = QDoubleSpinBox()
@@ -781,6 +785,8 @@ class DialogoProveedor(DialogoBase):
         self.activo.setChecked(True)
 
         self.form.addRow("Nombre *", self.nombre)
+        self.form.addRow("Razón social", self.razon_social)
+        self.form.addRow("CUIT", self.cuit)
         self.form.addRow("Tipo", self.tipo)
         self.form.addRow("Moneda habitual", self.moneda)
         self.form.addRow("Comisión general", self.comision)
@@ -794,12 +800,20 @@ class DialogoProveedor(DialogoBase):
         if datos:
             d = repo.Proveedores.obtener(self.id_) or {}
             self.nombre.setText(d["nombre"] or "")
+            self.razon_social.setText(d["razon_social"] or "")
+            self.cuit.setText(d["cuit"] or "")
             self.tipo.set_valor(d["tipo"])
             self.moneda.set_valor(d["moneda"])
             self.comision.setValue(float(d["comision_pct"] or 0))
             self.chk_neto.setChecked(bool(d["transfiere_neto"]))
             self.contacto.setText(d["contacto"] or "")
             self.telefono.setText(d["telefono"] or "")
+            if repo.ProveedorContactos.listar(self.id_):
+                for campo in (self.contacto, self.telefono):
+                    campo.setReadOnly(True)
+                    campo.setToolTip(
+                        "Es el contacto predeterminado. Los contactos se "
+                        "editan desde la pantalla Operadores.")
             self.email.setText(d["email"] or "")
             self.observaciones.setPlainText(d["observaciones"] or "")
             self.activo.setChecked(bool(d["activo"]))
@@ -867,6 +881,8 @@ class DialogoProveedor(DialogoBase):
             repo.Proveedores.guardar({
                 "id": self.id_,
                 "nombre": self.nombre.text().strip(),
+                "razon_social": self.razon_social.text().strip(),
+                "cuit": self.cuit.text().strip(),
                 "tipo": self.tipo.valor(),
                 "moneda": self.moneda.valor() or "PESOS",
                 "comision_pct": self.comision.value(),

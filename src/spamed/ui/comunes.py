@@ -8,12 +8,12 @@ from PySide6.QtCore import QDate, QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog,
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QMenu,
     QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
-from ..core import calculos, exportador, tema
+from ..core import calculos, db, exportador, tema
 
 # Tema activo del proceso. La ventana principal lo fija al arrancar y al
 # cambiarlo desde el menu; los widgets leen los colores desde aca.
@@ -249,8 +249,34 @@ class Tarjeta(QFrame):
         self.lbl_valor.setStyleSheet(f"color: {color};")
 
 
+# Rol donde cada celda guarda su valor "crudo" para ordenar: la fecha ISO y
+# no el dd/mm/aaaa que se muestra (que ordenado como texto mezcla meses), el
+# numero y no "$ 1.234,56".
+_ROL_ORDEN = Qt.ItemDataRole.UserRole + 1
+
+
+class _ItemOrdenable(QTableWidgetItem):
+    def __lt__(self, otro: QTableWidgetItem) -> bool:  # type: ignore[override]
+        a = self.data(_ROL_ORDEN)
+        b = otro.data(_ROL_ORDEN)
+        if a is None or b is None:
+            # Los vacios siempre al final... del orden ascendente.
+            if a is None and b is None:
+                return False
+            return b is None
+        try:
+            return a < b
+        except TypeError:
+            return str(a) < str(b)
+
+
 class Tabla(QTableWidget):
-    """QTableWidget con columnas declarativas, formato y exportacion."""
+    """QTableWidget con columnas declarativas, formato y exportacion.
+
+    Se ordena con clic en el encabezado. Con configurable(clave) recuerda
+    el orden y las columnas ocultas (parametro "columnas.qt.<clave>"), y
+    boton_columnas() da el boton visible para elegir que columnas se ven.
+    """
 
     def __init__(self, columnas: Sequence[tuple[str, str]],
                  parent: QWidget | None = None):
@@ -281,7 +307,14 @@ class Tabla(QTableWidget):
             for j, (clave, _) in enumerate(self.columnas):
                 bruto = f.get(clave)
                 texto = formato(f, clave) if formato else bruto
-                item = QTableWidgetItem()
+                item = _ItemOrdenable()
+                if isinstance(bruto, str):
+                    orden = bruto.strip().lower() or None
+                elif isinstance(bruto, (int, float)) and not isinstance(bruto, bool):
+                    orden = float(bruto)
+                else:
+                    orden = None if bruto is None else str(bruto)
+                item.setData(_ROL_ORDEN, orden)
                 if isinstance(bruto, (int, float)) and not isinstance(bruto, bool):
                     item.setData(Qt.ItemDataRole.EditRole, float(bruto))
                     item.setText(str(texto) if texto is not None else "")
@@ -298,6 +331,78 @@ class Tabla(QTableWidget):
                 self.setItem(i, j, item)
         self.setSortingEnabled(True)
         self.resizeColumnsToContents()
+
+    # ------------------------------------------- columnas visibles y orden
+    def configurable(self, clave: str) -> None:
+        """Restaura y desde ahora recuerda las columnas ocultas y el orden."""
+        import json
+        self._clave_cfg = "columnas.qt." + clave
+        try:
+            cfg = json.loads(db.parametro(self._clave_cfg, "{}") or "{}")
+        except ValueError:
+            cfg = {}
+        ocultas = set(cfg.get("ocultas") or [])
+        for j, (_, titulo) in enumerate(self.columnas):
+            self.setColumnHidden(j, titulo in ocultas)
+        orden = cfg.get("orden") or {}
+        titulos = [t for _, t in self.columnas]
+        if orden.get("col") in titulos:
+            self.sortByColumn(
+                titulos.index(orden["col"]),
+                Qt.SortOrder.DescendingOrder if orden.get("dir") == "desc"
+                else Qt.SortOrder.AscendingOrder)
+        self.horizontalHeader().sortIndicatorChanged.connect(
+            lambda *_: self._guardar_cfg())
+
+    def _guardar_cfg(self) -> None:
+        clave = getattr(self, "_clave_cfg", None)
+        if not clave:
+            return
+        import json
+        hdr = self.horizontalHeader()
+        j = hdr.sortIndicatorSection()
+        orden = None
+        if 0 <= j < len(self.columnas):
+            orden = {"col": self.columnas[j][1],
+                     "dir": "desc" if hdr.sortIndicatorOrder()
+                     == Qt.SortOrder.DescendingOrder else "asc"}
+        db.set_parametro(clave, json.dumps({
+            "ocultas": [t for j2, (_, t) in enumerate(self.columnas)
+                        if self.isColumnHidden(j2)],
+            "orden": orden,
+        }, ensure_ascii=False))
+
+    def boton_columnas(self) -> QPushButton:
+        """Boton "Columnas" con un desplegable de casillas (sin atajos)."""
+        b = boton("Columnas", suave=True)
+        menu = QMenu(b)
+
+        def armar() -> None:
+            menu.clear()
+            for j, (_, titulo) in enumerate(self.columnas):
+                acc = menu.addAction(titulo)
+                acc.setCheckable(True)
+                acc.setChecked(not self.isColumnHidden(j))
+                acc.toggled.connect(
+                    lambda visible, col=j: self._mostrar_columna(col, visible))
+            menu.addSeparator()
+            menu.addAction("Mostrar todas", self._mostrar_todas)
+
+        menu.aboutToShow.connect(armar)
+        b.setMenu(menu)
+        return b
+
+    def _mostrar_columna(self, j: int, visible: bool) -> None:
+        if not visible and sum(
+                not self.isColumnHidden(k) for k in range(len(self.columnas))) <= 1:
+            return  # al menos una columna tiene que quedar a la vista
+        self.setColumnHidden(j, not visible)
+        self._guardar_cfg()
+
+    def _mostrar_todas(self) -> None:
+        for j in range(len(self.columnas)):
+            self.setColumnHidden(j, False)
+        self._guardar_cfg()
 
     def fila_actual(self) -> dict[str, Any] | None:
         r = self.currentRow()
@@ -361,6 +466,27 @@ def boton(texto: str, slot: Callable[[], Any] | None = None,
     if slot:
         b.clicked.connect(slot)
     return b
+
+
+def abrir_archivo(padre: QWidget, ruta: str | None) -> None:
+    """Abre un archivo enlazado (adjunto, factura) con el programa que el
+    sistema tenga asociado. Avisa si ya no esta donde se lo enlazo."""
+    import os
+    import subprocess
+    from pathlib import Path
+    if not ruta:
+        aviso(padre, "No tiene un archivo enlazado.")
+        return
+    if not Path(ruta).exists():
+        error(padre, f"El archivo ya no está en:\n{ruta}")
+        return
+    try:
+        if os.name == "nt":
+            os.startfile(ruta)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", ruta])
+    except Exception as e:  # noqa: BLE001
+        error(padre, f"No se pudo abrir:\n{e}")
 
 
 def separador() -> QFrame:

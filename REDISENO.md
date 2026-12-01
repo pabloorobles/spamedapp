@@ -83,6 +83,12 @@ Confirmado > Vencido > Reservado > Cotizado`. "Vencido" pasa por encima de
 "Reservado" a propósito: haber dicho que sí no protege del vencimiento si
 no hay plata en juego.
 
+> **Cambio en 1.2.0:** el orden pasó a ser `... > Emitido > Vencido >
+> Confirmado > ...`. Un file con la seña paga y el plazo de reserva vencido
+> con saldo pendiente figuraba como Confirmado mientras la alerta decía
+> "Reserva vencida". Ahora es Vencido. Si el cliente pagó todo, nunca queda
+> Vencido.
+
 - [x] Migración `reservas.voucher_recibido` + motor de estados reescrito
       (probado sobre copia de la base real: 21 files reales recalculados
       sin excepciones, sin perder ni cambiar ningún registro)

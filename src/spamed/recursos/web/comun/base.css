@@ -236,6 +236,26 @@ td.file { color: var(--primario); font-weight: 700; }
 td.alerta { color: var(--alerta); }
 .vacio { color: var(--texto-suave); text-align: center; padding: 30px 0; font-size: 13.5px; }
 
+/* Tablas configurables (util.js::tablasConfigurables): orden por clic en el
+   encabezado y menu "Columnas". */
+th.ordenable { cursor: pointer; user-select: none; }
+th.ordenable:hover { color: var(--primario); }
+th.orden-asc::after { content: " ▲"; font-size: 9px; color: var(--primario); }
+th.orden-desc::after { content: " ▼"; font-size: 9px; color: var(--primario); }
+.acciones--columnas { justify-content: flex-end; margin-bottom: 10px; }
+.btn-columnas { padding: 7px 14px; }
+.menu-columnas {
+  position: absolute; z-index: 200; min-width: 200px; max-height: 60vh; overflow-y: auto;
+  background: var(--superficie); border: 1px solid var(--borde-fuerte); border-radius: 14px;
+  box-shadow: var(--sombra-2); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.menu-columnas__titulo {
+  font-family: var(--fuente-titulos); font-size: 11px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--texto-suave);
+}
+.menu-columnas .check { color: var(--texto); }
+.menu-columnas__reset { margin-top: 4px; padding: 6px 12px; }
+
 .badge {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 10px 4px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;

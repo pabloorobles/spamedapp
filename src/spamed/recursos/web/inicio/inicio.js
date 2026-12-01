@@ -20,7 +20,8 @@
   function chipHtml(nombre, n) {
     var s = slug(nombre);
     return '<div class="pipeline__paso">' +
-      '<div class="chip" style="' +
+      '<div class="chip chip--link" role="button" data-estado="' + nombre + '" ' +
+        'title="Ver los files en ' + nombre + '" style="' +
         (n ? "border-color: var(--estado-" + s + "); " +
              "background: color-mix(in srgb, var(--estado-" + s + ") 12%, var(--superficie));"
            : "") + '">' +
@@ -46,7 +47,18 @@
       html += chipHtml(nombre, conteo[nombre] || 0);
       if (i < RAMAS.length - 1) html += '<div class="pipeline__separador"></div>';
     });
-    document.getElementById("pipeline").innerHTML = html;
+    var cont = document.getElementById("pipeline");
+    cont.innerHTML = html;
+    // Clic en un estado: lleva a Reservas, pestaña de ese estado, con el
+    // mismo periodo y moneda que se esta mirando aca.
+    Array.prototype.forEach.call(cont.querySelectorAll("[data-estado]"), function (ch) {
+      ch.addEventListener("click", function () {
+        puente.abrir_estado(ch.getAttribute("data-estado"),
+          document.getElementById("selMoneda").value,
+          document.getElementById("fDesde").value,
+          document.getElementById("fHasta").value);
+      });
+    });
   }
 
   function pintarAlertas(filas) {
@@ -123,6 +135,7 @@
 
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
 
     puente.monedas(function (json) {
       var lista = JSON.parse(json);

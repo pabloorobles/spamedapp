@@ -78,14 +78,42 @@ def fin_de_mes_tarjeta(texto: Any) -> date | None:
     return date(anio, mes, ultimo_dia)
 
 
+# ------------------------------------------------------------------ CUIT
+
+def cuit_valido(texto: Any) -> bool:
+    """Valida un CUIT/CUIL con su digito verificador (modulo 11)."""
+    dig = "".join(c for c in str(texto or "") if c.isdigit())
+    if len(dig) != 11:
+        return False
+    pesos = (5, 4, 3, 2, 7, 6, 5, 4, 3, 2)
+    resto = sum(int(d) * p for d, p in zip(dig[:10], pesos)) % 11
+    verificador = 0 if resto == 0 else 11 - resto
+    if verificador == 10:  # combinacion que AFIP no asigna
+        return False
+    return verificador == int(dig[10])
+
+
+def normalizar_cuit(texto: Any) -> str | None:
+    """'20123456786' / '20-12345678-6' -> '20-12345678-6'. Vacio -> None.
+    Levanta ValueError si es invalido (repo lo convierte en ErrorNegocio)."""
+    if not str(texto or "").strip():
+        return None
+    dig = "".join(c for c in str(texto) if c.isdigit())
+    if not cuit_valido(dig):
+        raise ValueError(
+            "El CUIT no es válido: tiene que tener 11 dígitos y el "
+            "verificador correcto.")
+    return f"{dig[:2]}-{dig[2:10]}-{dig[10]}"
+
+
 # ------------------------------------------------------------------ estados
 
 def estado_reserva(r: Mapping[str, Any], pct_sena: float = 20.0,
                    hoy: date | None = None) -> str:
     """Deriva el estado del file a partir de cobros, pagos y fechas.
 
-    Prioridad: Cancelado > Finalizado > En Viaje > Emitido > Confirmado >
-               Vencido > Reservado > Cotizado
+    Prioridad: Cancelado > Finalizado > En Viaje > Emitido > Vencido >
+               Confirmado > Reservado > Cotizado
 
     Cadena acordada en la Etapa 2 del rediseño (ver REDISENO.md):
       Reservado  = el cliente dijo que si (fecha_reserva cargada), sin haber
@@ -93,9 +121,11 @@ def estado_reserva(r: Mapping[str, Any], pct_sena: float = 20.0,
                    no intervenia en el calculo del estado.
       Confirmado = se cobro la sena (esto es lo que ANTES se llamaba
                    'Reservado': cobrado >= % de sena configurado).
-      Vencido    = vencio el plazo de reserva sin llegar a pagar la sena.
-                   Pasa por ENCIMA de Reservado a proposito: haber dicho que
-                   si no protege del vencimiento si no hay plata en juego.
+      Vencido    = vencio el plazo de reserva y el cliente todavia debe
+                   saldo, haya pagado la sena o no. Pasa por ENCIMA de
+                   Reservado y de Confirmado: ni haber dicho que si ni haber
+                   senado protegen del vencimiento. Si el cliente ya pago
+                   todo, no se considera vencido (1.2.0).
       Emitido    = esta TODO pagado -- cliente Y proveedor, las dos puntas
                    (antes 'Confirmado' solo miraba el lado del cliente).
                    'voucher_recibido' (del operador a la agencia) NO mueve
@@ -125,10 +155,16 @@ def estado_reserva(r: Mapping[str, Any], pct_sena: float = 20.0,
         return "En Viaje"
     if importe > 0 and saldo_cli <= TOLERANCIA and saldo_prov <= TOLERANCIA:
         return "Emitido"
+    # Vencido va ANTES que Confirmado (cambio de 1.2.0): si vencio el plazo
+    # de reserva y el cliente todavia debe plata, el file esta vencido
+    # aunque haya pagado la sena. Antes quedaba en Confirmado y la alerta
+    # de abajo decia "Reserva vencida" al mismo tiempo. Un file que el
+    # cliente ya pago entero nunca queda Vencido.
+    pagado_entero = importe > 0 and saldo_cli <= TOLERANCIA
+    if f_vto_res and f_vto_res < hoy and not pagado_entero:
+        return "Vencido"
     if importe > 0 and cobrado >= importe * pct_sena / 100.0 and cobrado > 0:
         return "Confirmado"
-    if f_vto_res and f_vto_res < hoy:
-        return "Vencido"
     if aprobado:
         return "Reservado"
     return "Cotizado"

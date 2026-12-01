@@ -135,6 +135,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
     refrescar();
 
     $("fBusqueda").addEventListener("input", refrescar);

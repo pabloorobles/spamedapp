@@ -137,7 +137,7 @@ echo   LISTO
 echo ===============================================
 echo   Programa : dist\SpamedTravel\SpamedTravel.exe
 echo   Portable : dist\SpamedTravel_portable.zip
-if defined ISCC echo   Instalador: dist\instalador\SpamedTravel_Setup_1.1.1.exe
+if defined ISCC echo   Instalador: dist\instalador\SpamedTravel_Setup_1.2.0.exe
 echo.
 pause
 exit /b 0

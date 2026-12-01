@@ -52,10 +52,11 @@
         "<td class='num " + claseMonto + "'>" + signo + dinero(f.monto, f.moneda) + "</td>" +
         "<td>" + (f.medio_pago || "") + "</td>" +
         "<td>" + (f.detalle || "") + "</td>" +
+        "<td class='num'>" + (f.cant_facturas || "") + "</td>" +
         "</tr>";
     }).join("");
     $("tablaCaja").innerHTML = cuerpo ||
-      "<tr><td colspan='9' class='vacio'>Sin movimientos para el filtro actual.</td></tr>";
+      "<tr><td colspan='10' class='vacio'>Sin movimientos para el filtro actual.</td></tr>";
 
     Array.prototype.forEach.call($("tablaCaja").querySelectorAll("tr[data-id]"),
       function (tr) {
@@ -78,6 +79,7 @@
     var hay = seleccionId !== null;
     $("btnEditar").disabled = !hay;
     $("btnRecibo").disabled = !hay;
+    $("btnFacturas").disabled = !hay;
     $("btnEliminar").disabled = !hay;
   }
 
@@ -152,6 +154,7 @@
     $("errorMovimiento").hidden = true;
     $("tituloMovimiento").textContent = id ? "Editar movimiento" : "Movimiento de caja";
     $("btnComprobantes").disabled = !id;
+    $("btnFacturasMov").disabled = !id;
 
     function listo() {
       if (id) {
@@ -216,6 +219,140 @@
     });
   }
 
+  // ------------------------------------------------------- modal: facturas
+  var facturasMovId = null;
+  var facturaEditando = null;
+  var facturaRuta = "";
+
+  function esc(v) {
+    return String(v === null || v === undefined ? "" : v)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function nombreArchivo(ruta) {
+    return ruta ? String(ruta).split(/[\\/]/).pop() : "";
+  }
+
+  function ponerArchivo(ruta) {
+    facturaRuta = ruta || "";
+    $("faArchivo").textContent = facturaRuta ? nombreArchivo(facturaRuta) : "(sin archivo)";
+    $("faArchivo").title = facturaRuta;
+  }
+
+  function limpiarFormFactura(mov) {
+    facturaEditando = null;
+    $("errorFactura").hidden = true;
+    $("faSentido").value = mov && mov.tipo === "EGRESO" ? "Recibida" : "Emitida";
+    $("faTipo").value = (listas.tipos_factura || [])[0] || "";
+    $("faNumero").value = "";
+    $("faFecha").value = (mov && mov.fecha) || new Date().toISOString().slice(0, 10);
+    $("faMonto").value = mov ? mov.monto : "";
+    $("faCae").value = "";
+    $("faCaeVto").value = "";
+    $("faContraparte").value = (mov && mov.cliente) || "";
+    ponerArchivo("");
+    $("btnGuardarFactura").textContent = "Agregar factura";
+    $("btnCancelarFactura").hidden = true;
+  }
+
+  var movFacturas = null;
+
+  function abrirFacturas(movId) {
+    facturasMovId = movId;
+    movFacturas = filas.filter(function (f) { return f.id === movId; })[0] || null;
+    llenarSelect($("faTipo"), listas.tipos_factura || [], "");
+    var m = movFacturas;
+    $("infoFacturas").textContent = m
+      ? fecha(m.fecha) + " · " + m.tipo + " · " + (m.concepto || "") +
+        (m.file ? " · file " + m.file : "") + " · " + dinero(m.monto, m.moneda) +
+        (m.file ? ". Las facturas también aparecen en el file." : "")
+      : "";
+    $("lblFaMonto").textContent = "Monto" + (m ? " (" + m.moneda + ")" : "") + " *";
+    limpiarFormFactura(m);
+    refrescarFacturas();
+    $("modalFacturas").hidden = false;
+  }
+
+  function refrescarFacturas() {
+    puente.facturas_listar(facturasMovId, function (json) {
+      var fs = JSON.parse(json);
+      $("tablaFacturas").innerHTML = fs.map(function (f) {
+        return "<tr><td>" + fecha(f.fecha) + "</td><td>" + esc(f.sentido) + "</td><td>" +
+          esc(f.tipo) + "</td><td>" + esc(f.numero) + "</td><td class='num'>" +
+          dinero(f.monto, f.moneda) + "</td><td>" + esc(f.cae) + "</td><td>" +
+          (f.ruta ? "<button type='button' class='btn-suave' style='padding:2px 8px' " +
+            "data-abrir='" + f.id + "' title='" + esc(f.ruta) + "'>" +
+            esc(nombreArchivo(f.ruta)) + "</button>" : "") +
+          "</td><td><button type='button' class='btn-suave' style='padding:2px 8px' " +
+          "data-editar='" + f.id + "'>Editar</button> " +
+          "<button type='button' class='icono-quitar' data-quitar='" + f.id + "'>Quitar</button></td></tr>";
+      }).join("") || "<tr><td colspan='8' class='vacio'>Sin facturas cargadas.</td></tr>";
+      function porId(attr, b) {
+        return fs.filter(function (x) { return x.id === Number(b.getAttribute(attr)); })[0];
+      }
+      Array.prototype.forEach.call($("tablaFacturas").querySelectorAll("[data-abrir]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            var f = porId("data-abrir", b);
+            if (f) puente.abrir_archivo(f.ruta);
+          });
+        });
+      Array.prototype.forEach.call($("tablaFacturas").querySelectorAll("[data-editar]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            var f = porId("data-editar", b);
+            if (!f) return;
+            facturaEditando = f.id;
+            $("faSentido").value = f.sentido;
+            $("faTipo").value = f.tipo || "";
+            $("faNumero").value = f.numero || "";
+            $("faFecha").value = f.fecha || "";
+            $("faMonto").value = f.monto;
+            $("faCae").value = f.cae || "";
+            $("faCaeVto").value = f.cae_vto || "";
+            $("faContraparte").value = f.contraparte || "";
+            ponerArchivo(f.ruta);
+            $("btnGuardarFactura").textContent = "Guardar cambios";
+            $("btnCancelarFactura").hidden = false;
+          });
+        });
+      Array.prototype.forEach.call($("tablaFacturas").querySelectorAll("[data-quitar]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            if (!window.confirm("¿Quitar esta factura? El archivo no se borra.")) return;
+            puente.factura_eliminar(Number(b.getAttribute("data-quitar")), function () {
+              limpiarFormFactura(movFacturas);
+              refrescarFacturas();
+            });
+          });
+        });
+    });
+  }
+
+  function guardarFactura(ev) {
+    ev.preventDefault();
+    puente.factura_guardar(JSON.stringify({
+      id: facturaEditando, movimiento_id: facturasMovId,
+      sentido: $("faSentido").value, tipo: $("faTipo").value,
+      numero: $("faNumero").value.trim(), fecha: $("faFecha").value,
+      monto: Number($("faMonto").value), cae: $("faCae").value.trim(),
+      cae_vto: $("faCaeVto").value || null,
+      contraparte: $("faContraparte").value.trim(),
+      ruta: facturaRuta || null,
+    }), function (json) {
+      var r = JSON.parse(json);
+      if (!r.ok) { $("errorFactura").textContent = r.error; $("errorFactura").hidden = false; return; }
+      limpiarFormFactura(movFacturas);
+      refrescarFacturas();
+    });
+  }
+
+  function cerrarFacturas() {
+    $("modalFacturas").hidden = true;
+    refrescar();
+  }
+
   // --------------------------------------------------------- modal: cambio
   function abrirCambio() {
     $("errorCambio").hidden = true;
@@ -270,6 +407,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
     cargarFiltros();
 
     $("fBusqueda").addEventListener("input", refrescar);
@@ -308,6 +446,21 @@
     $("btnComprobantes").addEventListener("click", function () {
       if (editandoId) puente.comprobantes(editandoId);
     });
+    $("btnFacturasMov").addEventListener("click", function () {
+      if (editandoId) abrirFacturas(editandoId);
+    });
+    $("btnFacturas").addEventListener("click", function () {
+      if (seleccionId !== null) abrirFacturas(seleccionId);
+    });
+    $("formFactura").addEventListener("submit", guardarFactura);
+    $("btnCancelarFactura").addEventListener("click", function () {
+      limpiarFormFactura(movFacturas);
+    });
+    $("btnElegirArchivo").addEventListener("click", function () {
+      puente.elegir_archivo_factura(function (ruta) { if (ruta) ponerArchivo(ruta); });
+    });
+    $("btnQuitarArchivo").addEventListener("click", function () { ponerArchivo(""); });
+    $("btnCerrarFacturas").addEventListener("click", cerrarFacturas);
     $("btnCancelarMovimiento").addEventListener("click", cerrarMovimiento);
     $("formMovimiento").addEventListener("submit", guardarMovimiento);
 

@@ -4,3 +4,6 @@ button.icono-quitar {
   background: transparent; border: none; color: var(--error); cursor: pointer;
   font-size: 12px; padding: 2px 6px;
 }
+
+/* Rol del contacto predeterminado, al lado del nombre en la grilla. */
+.suave { color: var(--texto-suave); font-size: 12px; }

@@ -21,3 +21,7 @@
    del resto, sin usar una segunda fila: mismo renglón, un poco más de aire
    en vez de la línea de conexión. */
 .pipeline__separador { flex: 0 0 22px; }
+
+/* Los estados del pipeline llevan a Reservas (ver inicio.js::pipelineHtml). */
+.chip--link { cursor: pointer; }
+.chip--link:hover { border-color: var(--primario); }

@@ -10,7 +10,15 @@
   var editandoId = null;
   var varianteEditando = null;
 
+  var contactoEditando = null;
+
   function $(id) { return document.getElementById(id); }
+
+  function esc(v) {
+    return String(v === null || v === undefined ? "" : v)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
 
   function porMonedaTexto(porMoneda) {
     var partes = [];
@@ -41,20 +49,26 @@
   function pintarTabla() {
     var cuerpo = filas.map(function (f) {
       return "<tr data-id='" + f.id + "'>" +
-        "<td>" + (f.nombre || "") + "</td>" +
-        "<td>" + (f.tipo || "") + "</td>" +
-        "<td>" + (f.moneda || "") + "</td>" +
+        "<td>" + esc(f.nombre) + "</td>" +
+        "<td>" + esc(f.razon_social) + "</td>" +
+        "<td>" + esc(f.cuit) + "</td>" +
+        "<td>" + esc(f.tipo) + "</td>" +
+        "<td>" + esc(f.moneda) + "</td>" +
         "<td class='num'>" + (Number(f.comision_pct) || 0).toFixed(2) + " %</td>" +
         "<td>" + (f.transfiere_neto ? "Sí" : "No") + "</td>" +
-        "<td>" + (f.contacto || "") + "</td>" +
-        "<td>" + (f.telefono || "") + "</td>" +
+        "<td>" + esc(f.contacto) + (f.contacto_rol ? " <span class='suave'>(" +
+          esc(f.contacto_rol) + ")</span>" : "") + "</td>" +
+        "<td>" + esc(f.telefono) + "</td>" +
+        "<td class='num'>" + (f.cant_contactos || 0) + "</td>" +
         "<td class='num'>" + (f.files || 0) + "</td>" +
+        // Una sola moneda: se ordena por ese valor. Con dos, por el texto.
+        "<td class='num'>" + porMonedaTexto(f.promedio) + "</td>" +
         "<td class='num'>" + porMonedaTexto(f.facturado) + "</td>" +
         "<td>" + (f.activo ? "Sí" : "No") + "</td>" +
         "</tr>";
     }).join("");
     $("tablaOperadores").innerHTML = cuerpo ||
-      "<tr><td colspan='10' class='vacio'>Sin registros para el filtro actual.</td></tr>";
+      "<tr><td colspan='14' class='vacio'>Sin registros para el filtro actual.</td></tr>";
     Array.prototype.forEach.call($("tablaOperadores").querySelectorAll("tr[data-id]"),
       function (tr) {
         tr.addEventListener("click", function () { seleccionar(Number(tr.getAttribute("data-id"))); });
@@ -87,24 +101,28 @@
     $("opActivo").checked = true;
     $("opComision").value = "0";
     $("bloqueVariantes").hidden = !id;
+    $("bloqueContactos").hidden = !id;
+    $("notaContactos").hidden = !!id;
     if (id) {
       puente.obtener(id, function (json) {
         var r = JSON.parse(json);
         if (!r.ok || !r.fila) return;
         var d = r.fila;
         $("opNombre").value = d.nombre || "";
+        $("opRazon").value = d.razon_social || "";
+        $("opCuit").value = d.cuit || "";
         $("opTipo").value = d.tipo || "";
         $("opMoneda").value = d.moneda || "";
         $("opComision").value = d.comision_pct != null ? d.comision_pct : 0;
         $("opNeto").checked = !!d.transfiere_neto;
-        $("opContacto").value = d.contacto || "";
-        $("opTelefono").value = d.telefono || "";
         $("opEmail").value = d.email || "";
         $("opObservaciones").value = d.observaciones || "";
         $("opActivo").checked = !!d.activo;
         $("modalOperador").hidden = false;
         limpiarFormVariante();
         refrescarVariantes();
+        limpiarFormContacto();
+        refrescarContactos();
       });
     } else {
       $("modalOperador").hidden = false;
@@ -116,12 +134,12 @@
     var payload = {
       id: editandoId,
       nombre: $("opNombre").value.trim(),
+      razon_social: $("opRazon").value.trim(),
+      cuit: $("opCuit").value.trim(),
       tipo: $("opTipo").value,
       moneda: $("opMoneda").value || "PESOS",
       comision_pct: Number($("opComision").value) || 0,
       transfiere_neto: $("opNeto").checked ? 1 : 0,
-      contacto: $("opContacto").value.trim(),
-      telefono: $("opTelefono").value.trim(),
       email: $("opEmail").value.trim(),
       observaciones: $("opObservaciones").value.trim(),
       activo: $("opActivo").checked ? 1 : 0,
@@ -129,8 +147,13 @@
     puente.guardar(JSON.stringify(payload), function (json) {
       var r = JSON.parse(json);
       if (!r.ok) { $("errorOperador").textContent = r.error; $("errorOperador").hidden = false; return; }
-      $("modalOperador").hidden = true;
       refrescar();
+      if (!editandoId && r.id) {
+        // Recien creado: se queda abierto para cargar contactos y variantes.
+        abrirOperador(r.id);
+        return;
+      }
+      $("modalOperador").hidden = true;
     });
   }
 
@@ -202,6 +225,89 @@
     });
   }
 
+  // ------------------------------------------------------------ contactos
+  function limpiarFormContacto() {
+    contactoEditando = null;
+    $("errorContacto").hidden = true;
+    $("coNombre").value = "";
+    $("coRol").value = "";
+    $("coTelefono").value = "";
+    $("coEmail").value = "";
+    $("coPred").checked = false;
+    $("btnGuardarContacto").textContent = "Agregar contacto";
+    $("btnCancelarContacto").hidden = true;
+  }
+
+  function refrescarContactos() {
+    if (!editandoId) return;
+    puente.contactos_listar(editandoId, function (json) {
+      var cs = JSON.parse(json);
+      var cuerpo = cs.map(function (c) {
+        return "<tr><td>" + esc(c.nombre) + "</td><td>" + esc(c.rol) + "</td><td>" +
+          esc(c.telefono) + "</td><td>" + esc(c.email) + "</td><td>" +
+          (c.predeterminado ? "<strong>Sí</strong>" :
+            "<button type='button' class='btn-suave' style='padding:2px 8px' " +
+            "data-pred='" + c.id + "'>Hacer predeterminado</button>") +
+          "</td><td><button type='button' class='btn-suave' style='padding:2px 8px' " +
+          "data-editar='" + c.id + "'>Editar</button> " +
+          "<button type='button' class='icono-quitar' data-quitar='" + c.id + "'>Quitar</button></td></tr>";
+      }).join("");
+      $("tablaContactos").innerHTML = cuerpo ||
+        "<tr><td colspan='6' class='vacio'>Sin contactos cargados.</td></tr>";
+      Array.prototype.forEach.call($("tablaContactos").querySelectorAll("[data-pred]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            puente.contacto_predeterminado(Number(b.getAttribute("data-pred")), function () {
+              refrescarContactos();
+              refrescar();
+            });
+          });
+        });
+      Array.prototype.forEach.call($("tablaContactos").querySelectorAll("[data-editar]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            var c = cs.filter(function (x) { return x.id === Number(b.getAttribute("data-editar")); })[0];
+            if (!c) return;
+            contactoEditando = c.id;
+            $("coNombre").value = c.nombre || "";
+            $("coRol").value = c.rol || "";
+            $("coTelefono").value = c.telefono || "";
+            $("coEmail").value = c.email || "";
+            $("coPred").checked = !!c.predeterminado;
+            $("btnGuardarContacto").textContent = "Guardar cambios";
+            $("btnCancelarContacto").hidden = false;
+          });
+        });
+      Array.prototype.forEach.call($("tablaContactos").querySelectorAll("[data-quitar]"),
+        function (b) {
+          b.addEventListener("click", function () {
+            if (!window.confirm("¿Quitar este contacto?")) return;
+            puente.contacto_eliminar(Number(b.getAttribute("data-quitar")), function () {
+              limpiarFormContacto();
+              refrescarContactos();
+              refrescar();
+            });
+          });
+        });
+    });
+  }
+
+  function guardarContacto(ev) {
+    ev.preventDefault();
+    puente.contacto_guardar(JSON.stringify({
+      id: contactoEditando, proveedor_id: editandoId,
+      nombre: $("coNombre").value.trim(), rol: $("coRol").value,
+      telefono: $("coTelefono").value.trim(), email: $("coEmail").value.trim(),
+      predeterminado: $("coPred").checked ? 1 : 0,
+    }), function (json) {
+      var r = JSON.parse(json);
+      if (!r.ok) { $("errorContacto").textContent = r.error; $("errorContacto").hidden = false; return; }
+      limpiarFormContacto();
+      refrescarContactos();
+      refrescar();
+    });
+  }
+
   // --------------------------------------------------------------- filtros
   function cargarFiltros() {
     puente.listas(function (json) {
@@ -209,6 +315,7 @@
       llenarSelect($("opTipo"), l.tipos, "—");
       llenarSelect($("opMoneda"), l.monedas, "");
       llenarSelect($("vaMoneda"), l.monedas, "");
+      llenarSelect($("coRol"), l.roles || [], "—");
       refrescar();
     });
   }
@@ -216,6 +323,7 @@
   // -------------------------------------------------------------- eventos
   new QWebChannel(qt.webChannelTransport, function (canal) {
     puente = canal.objects.puente;
+    window.SpamedUtil.tablasConfigurables(canal.objects.preferencias);
     cargarFiltros();
 
     $("fBusqueda").addEventListener("input", refrescar);
@@ -239,6 +347,8 @@
     $("formOperador").addEventListener("submit", guardarOperador);
 
     $("formVariante").addEventListener("submit", guardarVariante);
+    $("formContacto").addEventListener("submit", guardarContacto);
+    $("btnCancelarContacto").addEventListener("click", limpiarFormContacto);
     $("btnCancelarVariante").addEventListener("click", limpiarFormVariante);
   });
 })();

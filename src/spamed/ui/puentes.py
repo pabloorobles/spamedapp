@@ -28,8 +28,46 @@ def _error(mensaje: str) -> str:
     return _json({"ok": False, "error": mensaje})
 
 
+class PuentePreferencias(QObject):
+    """Preferencias de la interfaz que no son de ninguna pantalla en
+    particular. Se registra SIEMPRE en el canal de cada VistaWeb (como
+    "preferencias", ver web.VistaWeb), al lado del puente propio de la
+    pantalla. Hoy guarda la configuracion de las tablas (columnas ocultas
+    y orden, ver comun/util.js::tablasConfigurables)."""
+
+    PREFIJO = "columnas."
+
+    @Slot(str, result=str)
+    def leer(self, clave: str) -> str:
+        return db.parametro(self.PREFIJO + (clave or ""), "{}") or "{}"
+
+    @Slot(str, str, result=str)
+    def guardar(self, clave: str, datos_json: str) -> str:
+        if not clave:
+            return _error("Falta la clave de la tabla.")
+        try:
+            datos = json.loads(datos_json or "{}")
+        except ValueError:
+            return _error("Configuración inválida.")
+        db.set_parametro(self.PREFIJO + clave, _json({
+            "ocultas": [str(x) for x in datos.get("ocultas") or []],
+            "orden": datos.get("orden") or None,
+        }))
+        return _json({"ok": True})
+
+
 class PuenteInicio(QObject):
     """Ver recursos/web/inicio/. Envuelve repo.Reportes.dashboard()."""
+
+    # Clic en un estado del pipeline: VentanaPrincipal lleva a Reservas,
+    # pestaña de ese estado, con el mismo periodo y moneda que Inicio.
+    ver_estado = Signal(str, str, str, str)  # estado, moneda, desde, hasta
+
+    @Slot(str, str, str, str)
+    def abrir_estado(self, estado: str, moneda: str, desde: str,
+                     hasta: str) -> None:
+        self.ver_estado.emit(estado or "", moneda or "", desde or "",
+                             hasta or "")
 
     @Slot(result=str)
     def monedas(self) -> str:
@@ -77,7 +115,43 @@ class PuenteCaja(QObject):
             "medios_pago": db.listas("medio_pago"),
             "conceptos_ingreso": db.listas("concepto_ingreso"),
             "conceptos_egreso": db.listas("concepto_egreso"),
+            "tipos_factura": db.listas("tipo_factura"),
         })
+
+    # -------------------------------------------------------------- facturas
+    @Slot(int, result=str)
+    def facturas_listar(self, mov_id: int) -> str:
+        return _json(repo.Facturas.listar(movimiento_id=mov_id))
+
+    @Slot(str, result=str)
+    def factura_guardar(self, datos_json: str) -> str:
+        try:
+            id_ = repo.Facturas.guardar(json.loads(datos_json))
+        except repo.ErrorNegocio as e:
+            return _error(str(e))
+        except Exception as e:  # noqa: BLE001
+            return _error(str(e))
+        self.cambio_datos.emit()
+        return _json({"ok": True, "id": id_})
+
+    @Slot(int, result=str)
+    def factura_eliminar(self, id_: int) -> str:
+        repo.Facturas.eliminar(id_)
+        self.cambio_datos.emit()
+        return _json({"ok": True})
+
+    @Slot(result=str)
+    def elegir_archivo_factura(self) -> str:
+        """Dialogo nativo para elegir el PDF/imagen. "" si se cancela."""
+        ruta, _ = QFileDialog.getOpenFileName(
+            self._ventana, "Elegí el archivo de la factura", "",
+            "Facturas (*.pdf *.jpg *.jpeg *.png);;Todos los archivos (*)")
+        return ruta or ""
+
+    @Slot(str)
+    def abrir_archivo(self, ruta: str) -> None:
+        from .comunes import abrir_archivo
+        abrir_archivo(self._ventana, ruta)
 
     @Slot(str, str, str, str, str, result=str)
     def listar(self, texto: str, tipo: str, moneda: str, desde: str,
@@ -468,10 +542,12 @@ class PuenteProveedores(QObject):
     cambio_datos = Signal()
 
     _COLUMNAS = [
-        ("nombre", "Nombre"), ("tipo", "Tipo"), ("moneda", "Moneda"),
+        ("nombre", "Nombre"), ("razon_social", "Razón social"),
+        ("cuit", "CUIT"), ("tipo", "Tipo"), ("moneda", "Moneda"),
         ("comision_pct", "Comisión"), ("transfiere_neto", "Paga neto"),
-        ("contacto", "Contacto"), ("telefono", "Teléfono"),
-        ("activo", "Activo"),
+        ("contacto", "Contacto predeterminado"), ("contacto_rol", "Rol"),
+        ("telefono", "Teléfono"), ("email", "Email"), ("files", "Files"),
+        ("promedio", "Promedio por file"), ("activo", "Activo"),
     ]
 
     def __init__(self, ventana=None, parent: QObject | None = None):
@@ -483,7 +559,39 @@ class PuenteProveedores(QObject):
         return _json({
             "tipos": db.listas("tipo_proveedor"),
             "monedas": db.listas("moneda"),
+            "roles": db.listas("rol_contacto"),
         })
+
+    # ------------------------------------------------------------- contactos
+    @Slot(int, result=str)
+    def contactos_listar(self, proveedor_id: int) -> str:
+        return _json(repo.ProveedorContactos.listar(proveedor_id))
+
+    @Slot(str, result=str)
+    def contacto_guardar(self, datos_json: str) -> str:
+        try:
+            repo.ProveedorContactos.guardar(json.loads(datos_json))
+        except repo.ErrorNegocio as e:
+            return _error(str(e))
+        except Exception as e:  # noqa: BLE001
+            return _error(str(e))
+        self.cambio_datos.emit()
+        return _json({"ok": True})
+
+    @Slot(int, result=str)
+    def contacto_predeterminado(self, id_: int) -> str:
+        try:
+            repo.ProveedorContactos.hacer_predeterminado(id_)
+        except repo.ErrorNegocio as e:
+            return _error(str(e))
+        self.cambio_datos.emit()
+        return _json({"ok": True})
+
+    @Slot(int, result=str)
+    def contacto_eliminar(self, id_: int) -> str:
+        repo.ProveedorContactos.eliminar(id_)
+        self.cambio_datos.emit()
+        return _json({"ok": True})
 
     @Slot(str, bool, result=str)
     def listar(self, texto: str, solo_activos: bool) -> str:
@@ -1029,6 +1137,31 @@ class PuenteCajaGastos(QObject):
         except Exception as e:  # noqa: BLE001
             return _error(str(e))
         return _json({"ok": True, "id": id_})
+
+    @Slot(str, str, str, result=str)
+    def facturas_exportar(self, desde: str, hasta: str, moneda: str) -> str:
+        """Zip con los archivos de las facturas del rango + indice en Excel,
+        para pasarle al contador junto con el arqueo."""
+        from ..core import calculos, config
+        d, h = calculos.iso(desde), calculos.iso(hasta)
+        if not d or not h:
+            return _error("Elegí las dos fechas del rango.")
+        sugerido = config.dir_exports() / (
+            f"Facturas_{d}_a_{h}{'_' + moneda if moneda else ''}.zip")
+        ruta, _ = QFileDialog.getSaveFileName(
+            self._ventana, "Exportar facturas", str(sugerido), "Zip (*.zip)")
+        if not ruta:
+            return _json({"ok": False, "cancelado": True})
+        if not ruta.lower().endswith(".zip"):
+            ruta += ".zip"
+        try:
+            res = repo.Facturas.exportar_zip(d, h, Path(ruta), moneda=moneda or "")
+        except repo.ErrorNegocio as e:
+            return _error(str(e))
+        except Exception as e:  # noqa: BLE001
+            return _error(f"No se pudo exportar: {e}")
+        res["ok"] = True
+        return _json(res)
 
     @Slot(int, result=str)
     def arqueo_eliminar(self, id_: int) -> str:

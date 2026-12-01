@@ -38,18 +38,19 @@
       <button class="btn btn-suave" id="btnEditar" type="button">Editar</button>
       <button class="btn btn-acento" id="btnCambio" type="button">Cambio de moneda</button>
       <button class="btn btn-suave" id="btnRecibo" type="button">Imprimir recibo</button>
+      <button class="btn btn-suave" id="btnFacturas" type="button">Facturas</button>
       <span class="acciones__espacio"></span>
       <button class="btn btn-suave" id="btnEliminar" type="button">Eliminar</button>
       <button class="btn btn-suave" id="btnExportar" type="button">Exportar</button>
     </div>
 
     <div class="tabla-wrap">
-      <table>
+      <table data-config="caja">
         <thead>
           <tr>
             <th>Fecha</th><th>Tipo</th><th>Concepto</th><th>File</th>
             <th>Cliente</th><th>Mon.</th><th class="num">Monto</th>
-            <th>Medio</th><th>Detalle</th>
+            <th>Medio</th><th>Detalle</th><th class="num">Facturas</th>
           </tr>
         </thead>
         <tbody id="tablaCaja"></tbody>
@@ -97,11 +98,64 @@
       <div class="modal__acciones">
         <button type="button" class="btn btn-suave" id="btnComprobantes" disabled>
           Comprobantes…</button>
+        <button type="button" class="btn btn-suave" id="btnFacturasMov" disabled>
+          Facturas…</button>
         <span class="acciones__espacio"></span>
         <button type="button" class="btn btn-suave" id="btnCancelarMovimiento">Cancelar</button>
         <button type="submit" class="btn btn-primario">Guardar</button>
       </div>
     </form>
+  </div>
+
+  <!-- --------------------------------------------------- modal facturas -->
+  <div class="overlay" id="modalFacturas" hidden>
+    <div class="modal modal--ancho">
+      <h2 id="tituloFacturas">Facturas del movimiento</h2>
+      <div class="modal__nota" id="infoFacturas"></div>
+      <div class="modal__error" id="errorFactura" hidden></div>
+      <form id="formFactura">
+        <label for="faSentido">Emitida / recibida *</label>
+        <select class="campo" id="faSentido">
+          <option value="Emitida">Emitida (al cliente)</option>
+          <option value="Recibida">Recibida (del operador o proveedor)</option>
+        </select>
+        <label for="faTipo">Tipo *</label>
+        <select class="campo" id="faTipo"></select>
+        <label for="faNumero">Número</label>
+        <input class="campo" id="faNumero" placeholder="0001-00001234">
+        <label for="faFecha">Fecha *</label>
+        <input class="campo" type="date" id="faFecha" required>
+        <label for="faMonto" id="lblFaMonto">Monto *</label>
+        <input class="campo" type="number" id="faMonto" step="0.01" min="0.01" required>
+        <label for="faCae">CAE</label>
+        <input class="campo" id="faCae" maxlength="20" placeholder="14 dígitos">
+        <label for="faCaeVto">Vto. CAE</label>
+        <input class="campo" type="date" id="faCaeVto">
+        <label for="faContraparte">Cliente / operador</label>
+        <input class="campo" id="faContraparte">
+        <label>Archivo</label>
+        <div class="fila-archivo">
+          <span class="fila-archivo__nombre" id="faArchivo">(sin archivo)</span>
+          <button type="button" class="btn btn-suave" id="btnElegirArchivo">Elegir…</button>
+          <button type="button" class="btn btn-suave" id="btnQuitarArchivo">Quitar</button>
+        </div>
+        <div class="modal__acciones" style="justify-content:flex-start">
+          <button type="submit" class="btn btn-primario" id="btnGuardarFactura">Agregar factura</button>
+          <button type="button" class="btn btn-suave" id="btnCancelarFactura" hidden>
+            Cancelar edición</button>
+        </div>
+      </form>
+      <div class="tabla-wrap">
+        <table>
+          <thead><tr><th>Fecha</th><th>E/R</th><th>Tipo</th><th>Número</th>
+            <th class="num">Monto</th><th>CAE</th><th>Archivo</th><th></th></tr></thead>
+          <tbody id="tablaFacturas"></tbody>
+        </table>
+      </div>
+      <div class="modal__acciones">
+        <button type="button" class="btn btn-primario" id="btnCerrarFacturas">Listo</button>
+      </div>
+    </div>
   </div>
 
   <!-- ----------------------------------------------------- modal cambio -->
@@ -142,6 +196,7 @@
   </div>
 
   <script src="spamed://app/comun/qwebchannel.js"></script>
+  <script src="spamed://app/comun/util.js"></script>
   <script src="spamed://app/caja/caja.js"></script>
 </body>
 </html>

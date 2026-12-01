@@ -480,4 +480,6 @@ def importar(ruta: str | Path, limpiar: bool = False) -> Resultado:
         con.commit()
 
     wb.close()
+    db.sembrar_contactos(con)
+    con.commit()
     return res
