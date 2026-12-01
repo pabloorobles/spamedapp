@@ -191,7 +191,7 @@ Las monedas **nunca se consolidan**. Ningún total debe sumar PESOS + DOLAR.
 - Después de compilar, verificar `Test-Path .\dist\SpamedTravel\_internal\spamed`
   → tiene que dar `False`. Si da `True`, algo volvió a materializar el
   paquete en disco.
-- Versión actual: **1.2.0**. Se define en tres lugares que hay que mantener
+- Versión actual: **1.2.1**. Se define en tres lugares que hay que mantener
   sincronizados: `src/spamed/core/config.py` (`APP_VERSION`),
   `build/version_info.txt`, `build/installer.iss` (`MiVersion`).
 - Datos del usuario en `%LOCALAPPDATA%\SpamedTravel\` — nunca dentro de la
